@@ -149,7 +149,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             step += 1;
-            if step == 15 {
+            if step == 20 {
                 println!(
                     "WALLRELAY_METRICS {}",
                     serde_json::json!({
@@ -348,6 +348,53 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             app.action("revert", 0, vec![]);
         }
         13 => {
+            app.ui.as_ref().unwrap().set_setup_name("Gaming".into());
+            app.action("save-setup", 0, vec![]);
+            app.load_setup("Work")?;
+            app.begin_preview(Some("Work".into()))?;
+            app.simulate_lost_photo();
+            app.action("keep", 0, vec![]);
+            if !app.notice.contains("unreadable") || !app.config.displays[&key].slides {
+                return Err("Missing image was accepted during confirmation".into());
+            }
+            app.notice.clear();
+        }
+        14..=16 => {
+            let expected = if step == 15 { 60000 } else { 120000 };
+            if app.editor.draft[&key].mode.millihz != expected {
+                return Err("Unexpected mode while switching profiles".into());
+            }
+            let name = if step == 15 { "Gaming" } else { "Work" };
+            app.load_setup(name)?;
+            app.begin_preview(Some(name.into()))?;
+            app.action("keep", 0, vec![]);
+        }
+        17 => {
+            if app.editor.draft[&key].mode.millihz != 60000 {
+                return Err("Returning to Work lost the original mode".into());
+            }
+            // Enumeration was reversed at reconnect. Mirror the laptop to the
+            // studio display and leave the portrait screen independent.
+            app.ui.as_ref().unwrap().set_workspace(1);
+            app.action("workspace", 1, vec![]);
+            app.action("monitor", 0, vec![]);
+            app.action("mirror", 2, vec![]);
+            if app.notice.is_empty() || app.editor.draft[&app.selected].mirror.is_some() {
+                return Err("Incompatible mirror was accepted".into());
+            }
+            let mode = app.screens[2].caps.current;
+            app.screens[0].caps.modes.push(mode);
+            app.action("mirror", 2, vec![]);
+            app.action("preview", 0, vec![]);
+            if app.editor.pending.is_none()
+                || app.editor.draft[&app.selected].mirror.as_ref() != Some(&app.screens[2].key)
+            {
+                return Err(format!("Mirror preview failed: {}", app.notice).into());
+            }
+            app.action("revert", 0, vec![]);
+            app.action("monitor", 1, vec![]);
+        }
+        18 => {
             app.action("rotate", 1, vec![]);
             app.action("preview", 0, vec![]);
             app.action("keep", 0, vec![]);

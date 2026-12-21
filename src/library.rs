@@ -302,8 +302,22 @@ mod tests {
                 ..Default::default()
             },
         );
+        config.setups.insert(
+            "Work".into(),
+            crate::layout::Setup {
+                layout: crate::layout::current(&[landscape()]),
+                wallpapers: BTreeMap::from([("test".into(), config.displays["a"].clone())]),
+            },
+        );
+        config.reconnect.push("Work".into());
         config.save(&path).unwrap();
         let restored = Config::read(&path).unwrap();
+        assert_eq!(restored.reconnect, ["Work"]);
+        assert_eq!(
+            restored.setups["Work"].layout,
+            crate::layout::current(&[landscape()])
+        );
+        assert!(restored.setups["Work"].wallpapers["test"].paused);
         assert!(restored.displays["a"].paused);
         assert_eq!(restored.displays["a"].folders.len(), 2);
         assert_eq!(restored.displays["a"].minutes, 5);

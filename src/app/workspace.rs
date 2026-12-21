@@ -46,6 +46,43 @@ fn strings(values: impl IntoIterator<Item = String>) -> slint::ModelRc<SharedStr
     model(values.into_iter().map(Into::into).collect())
 }
 
+impl Setup {
+    // Only check the saved frame here. Folder indexing stays on the scan worker.
+    fn frames(&self) -> Result<Vec<(&str, &std::path::Path)>, String> {
+        if !self.layout.keys().eq(self.wallpapers.keys()) {
+            return Err("Saved wallpaper assignments do not match this layout.".into());
+        }
+        let mut frames = Vec::new();
+        for (key, p) in &self.wallpapers {
+            let placement = &self.layout[key];
+            if placement.mirror.is_some() {
+                continue;
+            }
+            if p.slides && p.folders.iter().any(|f| !f.is_dir()) {
+                return Err("A saved slideshow folder is unavailable.".into());
+            }
+            let file = if p.slides {
+                p.current
+                    .as_ref()
+                    .filter(|f| p.folders.iter().any(|dir| f.starts_with(dir)))
+            } else {
+                p.single.as_ref()
+            };
+            if let Some(file) = file {
+                let (w, h) = platform::dimensions(file)
+                    .ok_or("A saved wallpaper is missing or unreadable.")?;
+                if w.cmp(&h) != placement.mode.width.cmp(&placement.mode.height) {
+                    return Err(
+                        "A saved wallpaper no longer matches the display orientation.".into(),
+                    );
+                }
+                frames.push((key.as_str(), file.as_path()));
+            }
+        }
+        Ok(frames)
+    }
+}
+
 impl App {
     #[cfg(windows)]
     fn read_brightness(&mut self) -> Result<(), String> {
@@ -602,13 +639,10 @@ impl App {
             })
             .transpose()?;
         if let Some(s) = &setup {
-            for p in s.wallpapers.values() {
-                if p.folders.iter().any(|f| !f.is_dir())
-                    || (!p.slides && p.single.as_ref().is_some_and(|f| !f.is_file()))
-                {
-                    return Err("A saved wallpaper or folder is unavailable.".into());
-                }
+            if self.editor.draft != s.layout {
+                return Err("Select the saved profile again before applying.".into());
             }
+            s.frames()?;
         }
         let changed = self.editor.draft != layout::current(&self.screens);
         if changed {
@@ -621,12 +655,18 @@ impl App {
             ui.set_prefs(false);
             ui.set_shortcuts(false);
         }
-        let transaction = if self.path.is_some() && changed {
+        if self.path.is_some() {
             let live = platform::displays()?;
-            if layout::current(&live) != layout::current(&self.screens) {
+            if !layout::unique_ids(&live)
+                || layout::current(&live) != layout::current(&self.screens)
+            {
                 return Err("Displays changed. Refresh the layout.".into());
             }
-            layout::validate(&self.editor.draft, &live)?;
+            if changed {
+                layout::validate(&self.editor.draft, &live)?;
+            }
+        }
+        let transaction = if self.path.is_some() && changed {
             let tx = platform::Transaction::begin(&self.editor.draft)?;
             layout::verify_applied(&self.editor.draft, &platform::displays()?)?;
             Some(tx)
@@ -671,22 +711,75 @@ impl App {
         self.editor.pending.as_mut().unwrap().deadline = Instant::now();
         self.check_preview();
     }
+    #[cfg(feature = "ui-test")]
+    pub(super) fn simulate_lost_photo(&mut self) {
+        let saved = self
+            .editor
+            .pending
+            .as_mut()
+            .unwrap()
+            .profile
+            .as_mut()
+            .unwrap();
+        let p = saved.wallpapers.get_mut(&self.selected).unwrap();
+        p.slides = false;
+        p.single = Some(std::path::PathBuf::new());
+    }
     pub(super) fn finish_preview(&mut self, keep: bool) {
         let Some(mut preview) = self.editor.pending.take() else {
             return;
         };
         self.editor.timer.stop();
         let keep = keep && Instant::now() < preview.deadline;
-        let result = match &mut preview.transaction {
-            Some(tx) if keep => platform::displays()
-                .and_then(|live| layout::verify_applied(&self.editor.draft, &live))
-                .and_then(|_| tx.keep()),
-            Some(tx) => tx.revert(),
-            None => Ok(()),
-        };
+        let display_change = preview.transaction.is_some();
+        let mut restore = Vec::new();
+        let result = (|| -> Result<(), String> {
+            if !keep {
+                return preview
+                    .transaction
+                    .as_mut()
+                    .map_or(Ok(()), |tx| tx.revert());
+            }
+            let frames = preview
+                .profile
+                .as_ref()
+                .map(Setup::frames)
+                .transpose()?
+                .unwrap_or_default();
+            if self.path.is_some() {
+                let live = platform::displays()?;
+                layout::verify_applied(&self.editor.draft, &live)?;
+                for (key, file) in frames {
+                    let old = live
+                        .iter()
+                        .find(|s| s.key == key)
+                        .ok_or("Display disconnected.")?;
+                    if old.desktop != file {
+                        restore.push((old.key.clone(), old.desktop.clone()));
+                        platform::apply(key, file)?;
+                    }
+                }
+            } else if self.connected_keys() != self.editor.draft.keys().cloned().collect() {
+                return Err("Display disconnected during preview.".into());
+            }
+            if let Some(tx) = &mut preview.transaction {
+                layout::verify_applied(&self.editor.draft, &platform::displays()?)?;
+                tx.keep()?;
+            }
+            Ok(())
+        })();
         drop(preview.transaction);
+        let applied_profile = keep && result.is_ok() && preview.profile.is_some();
         match result {
-            Err(e) => self.notice = e,
+            Err(e) => {
+                self.notice = e;
+                for (key, path) in restore.into_iter().rev() {
+                    if path.as_os_str().is_empty() || platform::apply(&key, &path).is_err() {
+                        self.notice
+                            .push_str(" Check the wallpaper in system settings.");
+                    }
+                }
+            }
             Ok(()) if keep => {
                 if let Some(s) = preview.profile {
                     self.config.displays.extend(s.wallpapers);
@@ -714,6 +807,9 @@ impl App {
             self.enumerate();
         } else {
             self.connect();
+        }
+        if applied_profile || !display_change {
+            self.restore = false;
         }
         self.update();
     }
