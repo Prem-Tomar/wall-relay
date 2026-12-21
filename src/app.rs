@@ -1,5 +1,7 @@
+mod commands;
 #[cfg(feature = "ui-test")]
 mod desktop_test;
+pub(crate) mod shortcuts;
 mod view;
 mod workspace;
 #[cfg(feature = "ui-test")]
@@ -57,6 +59,7 @@ impl Generation {
 #[derive(Default)]
 struct App {
     editor: workspace::Editor,
+    shortcuts: shortcuts::Shortcuts,
     config: Config,
     path: Option<PathBuf>,
     screens: Vec<Display>,
@@ -68,6 +71,7 @@ struct App {
     scan: Generation,
     scanning: bool,
     restore: bool,
+    pending_restore: Option<String>,
     ui: Option<WallRelay>,
     previews: view::Previews,
     page: usize,
@@ -90,7 +94,17 @@ pub fn run(
         ..Default::default()
     };
     let _session = platform::install(app.path.is_none())?;
+    let _commands = app
+        .path
+        .as_deref()
+        .and_then(|p| p.parent())
+        .and_then(|dir| {
+            commands::Endpoint::start(dir)
+                .map_err(|e| app.notice = format!("CLI unavailable: {e}"))
+                .ok()
+        });
     app.login = app.path.is_some() && platform::login();
+    app.restore_shortcuts();
     app.enumerate();
     if !background {
         app.open()?;
@@ -135,6 +149,13 @@ impl App {
     }
 
     fn event(&mut self, event: i32) {
+        if event >= shortcuts::BASE {
+            if let Err(e) = self.shortcut(event) {
+                self.notice = e;
+                self.render();
+            }
+            return;
+        }
         if self.editor.pending.is_some() {
             match event {
                 4 | 8 | 9 | 11 => {
@@ -179,11 +200,16 @@ impl App {
             4 => {
                 let _ = slint::quit_event_loop();
             }
-            5 => self
-                .reconnect
-                .start(TimerMode::SingleShot, Duration::from_millis(500), || {
-                    with_app(App::enumerate)
-                }),
+            5 => {
+                self.clock.stop();
+                self.editor.dismiss_labels();
+                drop(self.scan.start());
+                self.scanning = true;
+                self.reconnect
+                    .start(TimerMode::SingleShot, Duration::from_millis(500), || {
+                        with_app(App::enumerate)
+                    });
+            }
             // A single folder import can produce hundreds of native events.
             6 => {
                 self.folder_changes
@@ -209,20 +235,38 @@ impl App {
     }
 
     fn enumerate(&mut self) {
+        self.editor.dismiss_labels();
         let before = self.connected_keys();
         match platform::displays() {
-            Ok(screens) => self.screens = screens,
+            Ok(screens) if crate::layout::unique_ids(&screens) => self.screens = screens,
+            Ok(_) => {
+                self.clock.stop();
+                drop(self.scan.start());
+                self.scanning = false;
+                self.pending_restore = None;
+                self.screens.clear();
+                self.players.clear();
+                self.notice = "Ambiguous display IDs. Reconnect the displays to resume.".into();
+                self.render();
+                return;
+            }
             Err(e) => {
+                self.scanning = false;
                 self.notice = e;
                 self.render();
                 return;
             }
         }
+        if before != self.connected_keys() {
+            self.pending_restore = None;
+            self.reconnected(before);
+        }
         self.connect();
-        self.reconnected(before);
     }
 
     fn connect(&mut self) {
+        self.clock.stop();
+        self.editor.chosen.clear();
         self.editor.draft = crate::layout::current(&self.screens);
         if !self.screens.iter().any(|d| d.key == self.selected) {
             self.selected = self
@@ -250,6 +294,7 @@ impl App {
         let jobs: Vec<_> = self
             .screens
             .iter()
+            .filter(|d| d.caps.mirror.is_none())
             .map(|d| (d.clone(), self.config.displays[&d.key].clone()))
             .collect();
         if sources_changed && self.path.is_some() {
@@ -289,6 +334,15 @@ impl App {
             }
         }
         self.reveal();
+        if let Some(name) = self.pending_restore.take()
+            && let Err(e) = self
+                .load_setup(&name)
+                .and_then(|_| self.begin_preview(Some(name)))
+        {
+            self.editor.chosen.clear();
+            self.editor.draft = crate::layout::current(&self.screens);
+            self.notice = e;
+        }
         self.update();
     }
 
@@ -296,6 +350,9 @@ impl App {
         let Some(screen) = self.screens.iter_mut().find(|d| d.key == key) else {
             return false;
         };
+        if screen.caps.mirror.is_some() {
+            return false;
+        }
         let profile = self.config.displays.get_mut(key).unwrap();
         let player = self.players.get_mut(key).unwrap();
         match player.apply(screen, profile, &path, forward, self.path.is_none()) {
@@ -384,6 +441,15 @@ impl App {
     fn action(&mut self, name: &str, index: i32, paths: Vec<PathBuf>) {
         let key = self.selected.clone();
         self.notice.clear();
+        if name.starts_with("shortcut-") {
+            if self.editor.pending.is_none()
+                && let Err(e) = self.edit_shortcut(name)
+            {
+                self.notice = e;
+            }
+            self.update();
+            return;
+        }
         if self.workspace_action(name, index) {
             self.update();
             return;
@@ -422,6 +488,13 @@ impl App {
                 }
             }
             _ if key.is_empty() => return,
+            _ if self
+                .screens
+                .iter()
+                .any(|s| s.key == key && s.caps.mirror.is_some()) =>
+            {
+                self.notice = "Choose the mirror source to change its wallpaper.".into();
+            }
             "page" => self.page = self.page.saturating_add_signed(index as isize),
             "folders" => {
                 self.folder_start += 2;

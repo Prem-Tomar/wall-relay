@@ -1,5 +1,7 @@
 #define GL_SILENCE_DEPRECATION
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#include <sys/resource.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreServices/CoreServices.h>
@@ -14,6 +16,10 @@ static char *json(id value) {
     return copyText([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
 }
 void wr_free(void *ptr) { free(ptr); }
+size_t wr_peak_memory(void) {
+    struct rusage usage;
+    return getrusage(RUSAGE_SELF, &usage)==0 ? (size_t)usage.ru_maxrss : 0;
+}
 
 static CGDirectDisplayID displayID(NSScreen *screen) {
     return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
@@ -211,6 +217,7 @@ void wr_activate(void) {
 }
 - (void)command:(NSMenuItem *)sender { wr_event((int)sender.tag); }
 - (void)open:(NSNotification *)note { wr_event(1); }
+- (void)sleeping:(NSNotification *)note { wr_event(11); }
 - (void)changed:(NSNotification *)note { wr_event(5); }
 - (void)appearance:(NSNotification *)note { wr_event(7); }
 @end
@@ -241,6 +248,8 @@ void wr_install(bool sandboxed) {
             name:NSApplicationDidChangeScreenParametersNotification object:nil];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:owner selector:@selector(changed:)
             name:NSWorkspaceDidWakeNotification object:nil];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:owner selector:@selector(sleeping:)
+            name:NSWorkspaceWillSleepNotification object:nil];
         [NSDistributedNotificationCenter.defaultCenter addObserver:owner selector:@selector(appearance:)
             name:@"AppleInterfaceThemeChangedNotification" object:nil];
         if (!sandboxed) [NSDistributedNotificationCenter.defaultCenter addObserver:owner selector:@selector(open:)
@@ -343,3 +352,32 @@ void wr_identify(bool show) {
     }
 }
 bool wr_escape(void) { return CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,53); }
+
+static OSStatus handleShortcut(EventHandlerCallRef next, EventRef event, void *context) {
+    EventHotKeyID shortcut;
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
+        sizeof(shortcut), NULL, &shortcut) != noErr || shortcut.signature != 'WRel')
+        return eventNotHandledErr;
+    wr_event((int)shortcut.id);
+    return noErr;
+}
+void *wr_hotkey(int ident, unsigned modifier, unsigned char key) {
+    static EventHandlerRef handler;
+    static const UInt32 modifiers[] = {controlKey|optionKey, controlKey|shiftKey,
+        optionKey|shiftKey, controlKey|shiftKey|optionKey};
+    static const UInt32 codes[] = {0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,
+        29,18,19,20,21,23,22,26,28,25};
+    const char *keys="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const char *at=strchr(keys,key);
+    if (!key || !at || modifier>=4) return NULL;
+    if (!handler) {
+        EventTypeSpec type={kEventClassKeyboard,kEventHotKeyPressed};
+        if (InstallApplicationEventHandler(handleShortcut,1,&type,NULL,&handler)!=noErr) return NULL;
+    }
+    EventHotKeyRef token=NULL;
+    EventHotKeyID hotkey={'WRel',(UInt32)ident};
+    if (RegisterEventHotKey(codes[at-keys],modifiers[modifier],hotkey,GetApplicationEventTarget(),0,&token)!=noErr)
+        return NULL;
+    return token;
+}
+void wr_unbind(void *token) { UnregisterEventHotKey((EventHotKeyRef)token); }

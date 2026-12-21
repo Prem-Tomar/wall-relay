@@ -17,6 +17,7 @@ fn main() {
         .compile("wallrelay_macos");
     for fw in [
         "AppKit",
+        "Carbon",
         "CoreGraphics",
         "ImageIO",
         "CoreServices",

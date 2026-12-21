@@ -8,7 +8,7 @@ description = "Per-display wallpapers and slideshows for the desktop"
 repository = "https://github.com/Prem-Tomar/wall-relay"
 
 [features]
-ui-test = ["dep:png"]
+ui-test = ["dep:png", "windows/Win32_System_ProcessStatus", "windows/Win32_System_Threading"]
 
 [dependencies]
 png = { version = "0.18", optional = true }

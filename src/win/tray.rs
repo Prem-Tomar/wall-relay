@@ -156,6 +156,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             _ => {}
         },
+        WM_HOTKEY => wr_event(wp.0 as i32),
         OPEN => wr_event(1),
         WM_DISPLAYCHANGE => wr_event(5),
         WM_POWERBROADCAST if wp.0 == 4 => wr_event(11),
@@ -167,4 +168,29 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     LRESULT(0)
+}
+
+pub struct Hotkey(HWND, i32);
+impl Drop for Hotkey {
+    fn drop(&mut self) {
+        unsafe {
+            let _ =
+                windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.0), self.1);
+        }
+    }
+}
+pub fn hotkey(id: i32, modifier: usize, key: u8) -> std::result::Result<Hotkey, String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let flags = [
+        MOD_CONTROL | MOD_ALT,
+        MOD_CONTROL | MOD_SHIFT,
+        MOD_ALT | MOD_SHIFT,
+        MOD_CONTROL | MOD_ALT | MOD_SHIFT,
+    ][modifier];
+    unsafe {
+        let hwnd = FindWindowW(CLASS, None).map_err(|e| e.to_string())?;
+        RegisterHotKey(Some(hwnd), id, flags | MOD_NOREPEAT, key.into())
+            .map_err(|e| e.to_string())?;
+        Ok(Hotkey(hwnd, id))
+    }
 }

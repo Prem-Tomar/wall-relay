@@ -87,6 +87,7 @@ impl Profile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub shortcuts: BTreeMap<u16, crate::app::shortcuts::Action>,
     pub setups: BTreeMap<String, crate::layout::Setup>,
     pub reconnect: Vec<String>,
     pub displays: BTreeMap<String, Profile>,

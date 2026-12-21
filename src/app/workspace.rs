@@ -17,8 +17,15 @@ pub(super) struct Editor {
     pub chosen: String,
     delete: String,
 }
+impl Editor {
+    pub(super) fn dismiss_labels(&mut self) {
+        self.identify_timer.stop();
+        self.labels = None;
+    }
+}
 pub(super) struct Preview {
-    deadline: Instant,
+    pub deadline: Instant,
+    pub id: String,
     transaction: Option<platform::Transaction>,
     profile: Option<Setup>,
 }
@@ -32,6 +39,7 @@ impl App {
         if self.path.is_none() {
             return Ok(());
         }
+        self.editor.dismiss_labels();
         self.editor.labels = Some(platform::identify(&self.screens).map_err(|e| e.to_string())?);
         let start = Instant::now();
         self.editor.identify_timer.start(
@@ -57,22 +65,24 @@ impl App {
         if previous.is_empty() || now == previous || self.editor.pending.is_some() {
             return;
         }
-        if let Some(name) = self
+        let mut matching = self
             .config
             .reconnect
             .iter()
-            .find(|n| {
+            .filter(|n| {
                 self.config
                     .setups
                     .get(*n)
                     .is_some_and(|s| s.layout.keys().cloned().collect::<BTreeSet<_>>() == now)
             })
-            .cloned()
-            && let Err(e) = self
-                .load_setup(&name)
-                .and_then(|_| self.begin_preview(Some(name)))
-        {
-            self.notice = e;
+            .cloned();
+        let first = matching.next();
+        if matching.next().is_some() {
+            self.notice = "Multiple profiles match. Choose a profile manually.".into();
+        } else {
+            // Enumeration starts an asynchronous scan. Preview only after the
+            // matching generation has finished, never while it is pending.
+            self.pending_restore = first;
         }
     }
 
@@ -312,6 +322,11 @@ impl App {
                     .remove(&chosen)
                     .ok_or("Choose a profile first.")?;
                 self.config.setups.insert(entered.clone(), old);
+                for a in self.config.shortcuts.values_mut() {
+                    if *a == super::shortcuts::Action::Profile(chosen.clone()) {
+                        *a = super::shortcuts::Action::Profile(entered.clone());
+                    }
+                }
                 for n in &mut self.config.reconnect {
                     if *n == chosen {
                         *n = entered.clone()
@@ -335,7 +350,14 @@ impl App {
                     return Err("Press Delete again to remove the selected profile.".into());
                 }
                 self.config.setups.remove(&chosen);
+                self.config
+                    .shortcuts
+                    .retain(|_, a| !matches!(a,super::shortcuts::Action::Profile(n) if n==&chosen));
+                self.sync_shortcuts();
                 self.config.reconnect.retain(|n| n != &chosen);
+                if self.pending_restore.as_ref() == Some(&chosen) {
+                    self.pending_restore = None
+                }
                 self.editor.delete.clear();
                 return self.edit("reset", 0);
             }
@@ -345,6 +367,7 @@ impl App {
                     .setups
                     .get(&chosen)
                     .ok_or("Choose a profile first.")?;
+                self.pending_restore = None;
                 let was = self.config.reconnect.contains(&chosen);
                 self.config.reconnect.retain(|n| {
                     self.config
@@ -385,17 +408,25 @@ impl App {
                         p.mode = p.mode.rotated(p.rotation, turn);
                         p.rotation = turn;
                     }
+                    "primary" if p.mirror.is_some() => {
+                        return Err("Choose a mirror source as the main display.".into());
+                    }
                     "primary" => {
                         layout::make_main(draft, &key);
                         return Ok(());
                     }
                     "nudge" => {
-                        let (dx, dy) = [(-1, 0), (0, -1), (0, 1), (1, 0)][i];
+                        let &(dx, dy) = [(-1, 0), (0, -1), (0, 1), (1, 0)]
+                            .get(i)
+                            .ok_or("Invalid direction.")?;
                         layout::move_to(draft, &key, p.x + dx, p.y + dy, 0);
                         return Ok(());
                     }
                     "mirror" => {
                         if i == 0 {
+                            if p.mirror.is_none() {
+                                return Ok(());
+                            }
                             p.mirror = None;
                             p.x = draft
                                 .values()
@@ -410,7 +441,9 @@ impl App {
                                 .filter(|s| s.key != key)
                                 .nth(i - 1)
                                 .ok_or("Select a source.")?;
-                            if draft[&source.key].mirror.is_some() {
+                            if draft.get(&source.key).is_none_or(|s| s.mirror.is_some())
+                                || draft.values().any(|q| q.mirror.as_ref() == Some(&key))
+                            {
                                 return Err("Choose an independent source screen.".into());
                             }
                             if p.x == 0 && p.y == 0 {
@@ -457,8 +490,12 @@ impl App {
         if changed {
             layout::validate(&self.editor.draft, &self.screens)?;
         }
-        if self.ui.is_none() {
+        if self.ui.is_none() || self.path.is_some() {
             self.open().map_err(|e| e.to_string())?;
+        }
+        if let Some(ui) = &self.ui {
+            ui.set_prefs(false);
+            ui.set_shortcuts(false);
         }
         let transaction = if self.path.is_some() && changed {
             let live = platform::displays()?;
@@ -466,11 +503,14 @@ impl App {
                 return Err("Displays changed. Refresh the layout.".into());
             }
             layout::validate(&self.editor.draft, &live)?;
-            Some(platform::Transaction::begin(&self.editor.draft)?)
+            let tx = platform::Transaction::begin(&self.editor.draft)?;
+            layout::verify_applied(&self.editor.draft, &platform::displays()?)?;
+            Some(tx)
         } else {
             None
         };
         self.editor.pending = Some(Preview {
+            id: format!("{:08x}", platform::random(1 << 30)),
             transaction,
             deadline: Instant::now() + Duration::from_secs(15),
             profile: setup,
@@ -514,7 +554,9 @@ impl App {
         self.editor.timer.stop();
         let keep = keep && Instant::now() < preview.deadline;
         let result = match &mut preview.transaction {
-            Some(tx) if keep => tx.keep(),
+            Some(tx) if keep => platform::displays()
+                .and_then(|live| layout::verify_applied(&self.editor.draft, &live))
+                .and_then(|_| tx.keep()),
             Some(tx) => tx.revert(),
             None => Ok(()),
         };
@@ -534,6 +576,9 @@ impl App {
                         s.h = p.mode.height as f32;
                         s.width = p.mode.width;
                         s.height = p.mode.height;
+                        s.caps.modes = layout::supported(s, p.rotation).into_iter().collect();
+                        s.caps.rotation = p.rotation;
+                        s.caps.mirror = p.mirror.clone();
                         s.caps.current = p.mode;
                     }
                 }

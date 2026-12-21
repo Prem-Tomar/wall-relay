@@ -67,6 +67,8 @@ impl Previews {
                             })
                             .unwrap_or_default();
                         app.previews.images.insert(path, image);
+                        #[cfg(feature = "ui-test")]
+                        super::desktop_test::preview_ready();
                         app.render();
                     })
                 });
@@ -90,6 +92,7 @@ fn filename(path: &Path) -> SharedString {
 impl App {
     pub(super) fn render(&mut self) {
         let Some(ui) = &self.ui else { return };
+        self.show_shortcuts();
         ui.set_dark(platform::dark());
         ui.set_login(self.login);
         ui.set_windows(cfg!(windows));
@@ -232,8 +235,12 @@ impl App {
         } else {
             let status = if self.scanning {
                 "Scanning folders…"
+            } else if screen.caps.mirror.is_some() {
+                "Wallpaper follows the mirror source"
             } else if !p.slides && p.single.is_some() {
-                "Selected image unavailable"
+                "Selected image missing or orientation changed"
+            } else if p.slides && !p.folders.is_empty() && items.is_empty() {
+                "No images match this display orientation"
             } else {
                 "No wallpaper selected"
             };

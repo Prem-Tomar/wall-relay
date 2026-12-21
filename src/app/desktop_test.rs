@@ -1,6 +1,41 @@
 //! Exercise the real window, image pipeline and menu with isolated display profiles.
 use super::*;
+use std::cell::Cell;
 use std::error::Error;
+
+thread_local! {
+    static START: Cell<Option<Instant>> = const {Cell::new(None)};
+    static FIRST: Cell<Option<u128>> = const {Cell::new(None)};
+}
+pub(super) fn preview_ready() {
+    if FIRST.get().is_none()
+        && let Some(start) = START.get()
+    {
+        FIRST.set(Some(start.elapsed().as_millis()));
+    }
+}
+
+#[cfg(windows)]
+fn peak_memory() -> Option<usize> {
+    use windows::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters,
+            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .ok()?;
+    }
+    Some(counters.PeakWorkingSetSize)
+}
+#[cfg(target_os = "macos")]
+fn peak_memory() -> Option<usize> {
+    unsafe extern "C" {
+        fn wr_peak_memory() -> usize;
+    }
+    Some(unsafe { wr_peak_memory() })
+}
 
 fn screen(name: &str, x: f32, w: f32, h: f32, width: u32, height: u32, builtin: bool) -> Display {
     Display {
@@ -36,6 +71,7 @@ fn screen(name: &str, x: f32, w: f32, h: f32, width: u32, height: u32, builtin: 
 }
 
 pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
+    START.set(Some(Instant::now()));
     let renderer = if software { "software" } else { "femtovg" };
     println!("Testing {renderer}");
     slint::BackendSelector::new()
@@ -81,7 +117,11 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
     let check = Timer::default();
     let start = Instant::now();
     let mut step = 0;
+    let mut last = Instant::now();
+    let mut slowest = Duration::ZERO;
     check.start(TimerMode::Repeated, Duration::from_millis(300), move || {
+        slowest = slowest.max(last.elapsed());
+        last = Instant::now();
         if start.elapsed() > Duration::from_secs(60) {
             eprintln!("Window timed out.");
             std::process::exit(1);
@@ -99,6 +139,16 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             step += 1;
+            if step == 15 {
+                println!(
+                    "WALLRELAY_METRICS {}",
+                    serde_json::json!({
+                        "renderer":renderer,"first_preview_ms":FIRST.get(),
+                        "max_tick_ms":slowest.as_millis(),"peak_memory_bytes":peak_memory(),
+                        "elapsed_ms":start.elapsed().as_millis(),"status":"pass"
+                    })
+                );
+            }
         });
     });
     slint::run_event_loop_until_quit()?;
@@ -122,6 +172,9 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
         .any(|img| img.size().width == 0 || img.size().width.max(img.size().height) > 800)
     {
         return Err("Invalid preview size".into());
+    }
+    if app.previews.images.len() > app.screens.len() + PAGE_SIZE {
+        return Err("Unbounded preview cache".into());
     }
     let key = app.selected.clone();
     match step {
@@ -162,6 +215,21 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
         }
         4 => {
             capture(app, "settings")?;
+            let ui = app.ui.as_ref().unwrap();
+            ui.set_shortcuts(true);
+            ui.set_shortcut_action(0);
+            ui.set_shortcut_mod(0);
+            ui.set_shortcut_key(8);
+            app.action("shortcut-bind", 0, vec![]);
+            if app.config.shortcuts.len() != 1 {
+                return Err("Shortcut assignment failed".into());
+            }
+            capture(app, "shortcuts")?;
+            app.action("shortcut-clear", 0, vec![]);
+            if !app.config.shortcuts.is_empty() {
+                return Err("Shortcut removal failed".into());
+            }
+            app.ui.as_ref().unwrap().set_shortcuts(false);
             #[cfg(windows)]
             {
                 app.action("minimize", 0, vec![]);
@@ -232,9 +300,53 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             app.action("preview", 0, vec![]);
             app.action("keep", 0, vec![]);
         }
-        _ => {
+        10 => {
             if app.editor.draft[&key].mode.millihz != 120000 {
                 return Err("Confirmation lost the mode".into());
+            }
+            let request = |action: &str| {
+                serde_json::json!({"version":1,"expires":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()+5000,"action":action,"target":key,"options":{"rotation":"90"}}).to_string()
+            };
+            let response = app.dispatch(request("displays set").as_bytes());
+            if response["data"]["preview"].is_null() {
+                return Err(format!("Missing command preview {response}").into());
+            }
+            // The client exits without confirmation.
+            app.expire_preview();
+        }
+        11 => {
+            if app.editor.pending.is_some() || app.editor.draft[&key].rotation != 0 {
+                return Err("Client disconnect failed to recover".into());
+            }
+            let previous = app.connected_keys();
+            app.config.reconnect.push("Work".into());
+            let absent = app.screens.pop().unwrap();
+            app.reconnected(previous);
+            if app.pending_restore.is_some() {
+                return Err("Restored a partial dock".into());
+            }
+            let before = app.connected_keys();
+            app.screens.push(absent);
+            app.screens.reverse();
+            app.reconnected(before);
+            app.connect();
+        }
+        12 => {
+            if app.editor.pending.is_none() {
+                return Err("Reconnect preview missing".into());
+            }
+            app.action("revert", 0, vec![]);
+        }
+        13 => {
+            app.action("rotate", 1, vec![]);
+            app.action("preview", 0, vec![]);
+            app.action("keep", 0, vec![]);
+        }
+        _ => {
+            if app.editor.draft[&key].rotation != 90
+                || app.players[&key].items.iter().any(|p| p.width <= p.height)
+            {
+                return Err("Rotated screen has stale wallpapers".into());
             }
             println!(
                 "Verified playback, window reopening, display editing, profile save, revert, timeout and confirmation."

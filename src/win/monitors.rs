@@ -19,14 +19,16 @@ struct Snapshot {
     devices: Vec<DISPLAYCONFIG_TARGET_DEVICE_NAME>,
 }
 impl Snapshot {
-    fn read() -> Result<Self> {
+    fn query(
+        flags: QUERY_DISPLAY_CONFIG_FLAGS,
+    ) -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
         unsafe {
             let (mut count, mut mode_count) = (0, 0);
-            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut count, &mut mode_count).ok()?;
+            GetDisplayConfigBufferSizes(flags, &mut count, &mut mode_count).ok()?;
             let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); count as usize];
             let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
             QueryDisplayConfig(
-                QDC_ONLY_ACTIVE_PATHS,
+                flags,
                 &mut count,
                 paths.as_mut_ptr(),
                 &mut mode_count,
@@ -36,6 +38,12 @@ impl Snapshot {
             .ok()?;
             paths.truncate(count as usize);
             modes.truncate(mode_count as usize);
+            Ok((paths, modes))
+        }
+    }
+    fn read() -> Result<Self> {
+        unsafe {
+            let (paths, modes) = Self::query(QDC_ONLY_ACTIVE_PATHS)?;
             let mut devices = Vec::new();
             for path in &paths {
                 let target = path.targetInfo;
@@ -90,36 +98,56 @@ impl Snapshot {
             return Err("Display count changed.".into());
         }
         let mut sources = HashMap::new();
+        let mut reserved: Vec<_> = self.paths.iter().map(|p| p.sourceInfo).collect();
+        next.modes.clear();
         for (index, path) in self.paths.iter().enumerate() {
             let (key, p) = draft
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(&ids[index]))
                 .ok_or("Display disconnected.")?;
-            let src = path.sourceInfo;
+            let mut src = path.sourceInfo;
             let idx = unsafe { src.Anonymous.modeInfoIdx } as usize;
-            let mode = next.modes.get_mut(idx).ok_or("Missing display source.")?;
+            let mut mode = *self.modes.get(idx).ok_or("Missing display source.")?;
             if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
                 return Err("Unsupported source mode.".into());
             }
             if p.mirror.is_none() {
-                if sources
-                    .values()
-                    .any(|s: &DISPLAYCONFIG_PATH_SOURCE_INFO| unsafe {
-                        s.Anonymous.modeInfoIdx == src.Anonymous.modeInfoIdx
-                    })
-                {
-                    return Err(
-                        "Extend the mirrored group first in Windows Display Settings.".into(),
-                    );
+                if sources.values().any(|s: &DISPLAYCONFIG_PATH_SOURCE_INFO| {
+                    s.id == src.id && s.adapterId == src.adapterId
+                }) {
+                    // A clone shares a scan-out source. Extending it needs a free
+                    // source that the driver actually routes to this target.
+                    let (paths, _) = Self::query(QDC_ALL_PATHS).map_err(|e| e.to_string())?;
+                    let candidate = paths
+                        .into_iter()
+                        .find(|candidate| {
+                            let a = candidate.targetInfo;
+                            let b = path.targetInfo;
+                            let s = candidate.sourceInfo;
+                            a.adapterId == b.adapterId
+                                && a.id == b.id
+                                && a.targetAvailable.as_bool()
+                                && !reserved
+                                    .iter()
+                                    .any(|r| r.id == s.id && r.adapterId == s.adapterId)
+                        })
+                        .ok_or("The driver has no available source for this display.")?;
+                    src = candidate.sourceInfo;
+                    reserved.push(src);
+                    mode.id = src.id;
+                    mode.adapterId = src.adapterId;
                 }
+                src.Anonymous.modeInfoIdx = next.modes.len() as u32;
                 sources.insert(key, src);
                 let source = unsafe { &mut mode.Anonymous.sourceMode };
                 source.width = p.mode.width;
                 source.height = p.mode.height;
                 source.position.x = p.x;
                 source.position.y = p.y;
+                next.modes.push(mode);
             }
         }
+        let mut priorities = Vec::new();
         for (index, path) in next.paths.iter_mut().enumerate() {
             let (key, p) = draft
                 .iter()
@@ -128,6 +156,7 @@ impl Snapshot {
             path.sourceInfo = *sources
                 .get(p.mirror.as_ref().unwrap_or(key))
                 .ok_or("Missing mirror source.")?;
+            priorities.push((p.x != 0 || p.y != 0, p.mirror.is_some(), index));
             let t = &mut path.targetInfo;
             t.rotation = DISPLAYCONFIG_ROTATION(1 + (p.rotation / 90) as i32);
             t.Anonymous.modeInfoIdx = u32::MAX;
@@ -137,6 +166,12 @@ impl Snapshot {
             };
             t.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
         }
+        priorities.sort_unstable();
+        next.paths = priorities.iter().map(|&(_, _, i)| next.paths[i]).collect();
+        next.devices = priorities
+            .iter()
+            .map(|&(_, _, i)| next.devices[i])
+            .collect();
         Ok(next)
     }
 }
@@ -177,10 +212,10 @@ pub(super) fn details() -> Result<Names> {
             },
             ..Default::default()
         };
-        let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        let mut color = AdvancedColor {
             header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-                size: size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
+                r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(15),
+                size: size_of::<AdvancedColor>() as u32,
                 adapterId: target.adapterId,
                 id: target.id,
             },
@@ -213,13 +248,9 @@ pub(super) fn details() -> Result<Names> {
                 }
             }
             let color = if DisplayConfigGetDeviceInfo(&mut color.header) == 0 {
-                match color.Anonymous.value & 3 {
-                    3 => "Advanced color on",
-                    1 => "Advanced color off",
-                    _ => "SDR",
-                }
+                hdr_status(color.flags, color.active)
             } else {
-                "Color status unknown"
+                "HDR unknown"
             };
             let monitor = MonitorFromPoint(
                 POINT {
@@ -264,6 +295,30 @@ pub(super) fn details() -> Result<Names> {
 pub struct Transaction {
     original: Snapshot,
     active: bool,
+}
+
+// DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 from the Windows 11 SDK.
+// Older APIs cannot distinguish HDR from wide color gamut.
+#[repr(C)]
+#[derive(Default)]
+struct AdvancedColor {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+    encoding: u32,
+    bits: u32,
+    active: u32,
+}
+
+fn hdr_status(flags: u32, active: u32) -> &'static str {
+    if active == 2 {
+        "HDR active"
+    } else if flags & 8 != 0 {
+        "HDR restricted"
+    } else if flags & 16 != 0 {
+        "HDR available"
+    } else {
+        "HDR unsupported"
+    }
 }
 impl Transaction {
     pub fn begin(draft: &Layout) -> std::result::Result<Self, String> {

@@ -160,3 +160,22 @@ pub fn identify(_: &[Display]) -> Result<Labels, String> {
 pub fn escape() -> bool {
     unsafe { wr_escape() }
 }
+
+unsafe extern "C" {
+    fn wr_hotkey(id: i32, modifier: u32, key: u8) -> *mut c_void;
+    fn wr_unbind(token: *mut c_void);
+}
+pub struct Hotkey(*mut c_void);
+impl Drop for Hotkey {
+    fn drop(&mut self) {
+        unsafe { wr_unbind(self.0) }
+    }
+}
+pub fn hotkey(id: i32, modifier: usize, key: u8) -> Result<Hotkey, String> {
+    let token = unsafe { wr_hotkey(id, modifier as u32, key) };
+    if token.is_null() {
+        Err("macOS refused registration".into())
+    } else {
+        Ok(Hotkey(token))
+    }
+}

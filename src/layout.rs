@@ -87,8 +87,16 @@ pub fn supported(screen: &Display, rotation: u32) -> BTreeSet<Mode> {
         .collect()
 }
 
+pub fn unique_ids(screens: &[Display]) -> bool {
+    let mut ids = BTreeSet::new();
+    screens
+        .iter()
+        .all(|s| !s.key.is_empty() && ids.insert(&s.key))
+}
+
 pub fn validate(layout: &Layout, screens: &[Display]) -> Result<(), String> {
-    if layout.is_empty()
+    if !unique_ids(screens)
+        || layout.is_empty()
         || layout.len() != screens.len()
         || screens.iter().any(|s| !layout.contains_key(&s.key))
     {
@@ -152,6 +160,30 @@ pub fn validate(layout: &Layout, screens: &[Display]) -> Result<(), String> {
     Ok(())
 }
 
+// A driver may round rational timing to the nearest millihertz. It must
+// never substitute 60 Hz for 59.94 Hz or silently change a requested mode.
+pub fn verify_applied(draft: &Layout, screens: &[Display]) -> Result<(), String> {
+    let live = current(screens);
+    if !unique_ids(screens) || draft.len() != live.len() {
+        return Err("The display set changed during preview.".into());
+    }
+    for (key, p) in draft {
+        let q = live
+            .get(key)
+            .ok_or("A display disconnected during preview.")?;
+        if (p.x, p.y, p.rotation, p.mode.width, p.mode.height, &p.mirror)
+            != (q.x, q.y, q.rotation, q.mode.width, q.mode.height, &q.mirror)
+            || p.mode.millihz != 0 && p.mode.millihz.abs_diff(q.mode.millihz) > 1
+        {
+            return Err(
+                "The driver substituted a different layout or mode. Restoring the previous setup."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn make_main(layout: &mut Layout, key: &str) {
     let (x, y) = (layout[key].x, layout[key].y);
     for p in layout.values_mut() {
@@ -168,6 +200,7 @@ pub fn move_to(layout: &mut Layout, key: &str, x: i32, y: i32, snap: i32) {
     let main = p.x == 0 && p.y == 0;
     let (w, h) = (p.mode.width as i32, p.mode.height as i32);
     let (mut x, mut y) = (x.clamp(-100000, 100000), y.clamp(-100000, 100000));
+    let (raw_x, raw_y) = (x, y);
     let (mut sx, mut sy) = (snap, snap);
     for (k, other) in layout.iter() {
         if k == key || other.mirror.is_some() {
@@ -181,8 +214,8 @@ pub fn move_to(layout: &mut Layout, key: &str, x: i32, y: i32, snap: i32) {
             other.x + ow - w,
             other.x + (ow - w) / 2,
         ] {
-            if (v - x).abs() < sx {
-                sx = (v - x).abs();
+            if (v - raw_x).abs() < sx {
+                sx = (v - raw_x).abs();
                 x = v;
             }
         }
@@ -193,8 +226,8 @@ pub fn move_to(layout: &mut Layout, key: &str, x: i32, y: i32, snap: i32) {
             other.y + oh - h,
             other.y + (oh - h) / 2,
         ] {
-            if (v - y).abs() < sy {
-                sy = (v - y).abs();
+            if (v - raw_y).abs() < sy {
+                sy = (v - raw_y).abs();
                 y = v;
             }
         }
@@ -250,6 +283,28 @@ mod tests {
                 }
             })
             .collect()
+    }
+    #[test]
+    fn stale_ids_and_unrequested_refresh_changes_are_rejected() {
+        let mut screens = displays();
+        let requested = current(&screens);
+        screens.reverse();
+        screens[0].name = screens[1].name.clone();
+        assert!(verify_applied(&requested, &screens).is_ok());
+        screens[0].caps.current.millihz = 60000;
+        assert!(verify_applied(&requested, &screens).is_err());
+        screens[0].key = screens[1].key.clone();
+        assert!(!unique_ids(&screens));
+        assert!(validate(&requested, &screens).is_err());
+        assert_eq!(
+            Mode {
+                millihz: 59940,
+                ..Default::default()
+            }
+            .rate(),
+            "59.94 Hz"
+        );
+        assert_eq!(Mode::default().rate(), "Default");
     }
     #[test]
     fn primary_shift_snap_rotation_and_detach() {

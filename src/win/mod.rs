@@ -4,7 +4,7 @@ mod monitors;
 pub use monitors::Transaction;
 mod tray;
 pub use imaging::{dimensions, thumb};
-pub use tray::{install, menu, reopen};
+pub use tray::{Hotkey, hotkey, install, menu, reopen};
 
 use crate::{app::wr_event, library::Display};
 use notify::{RecursiveMode, Watcher};
