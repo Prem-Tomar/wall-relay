@@ -101,6 +101,9 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let tmp = path.with_extension("tmp");
         let data = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        if fs::read(path).is_ok_and(|saved| saved == data) {
+            return Ok(());
+        }
         fs::write(&tmp, data)
             .and_then(|_| fs::rename(&tmp, path))
             .map_err(|e| format!("Could not save settings: {e}"))
@@ -177,7 +180,8 @@ pub fn scan(profiles: Vec<(Display, Profile)>, cancel: impl Fn() -> bool) -> Opt
                 }
             }
         }
-        if let Some(path) = p.single
+        if !p.slides
+            && let Some(path) = p.single
             && !seen.contains(&path)
             && let Some(image) = Photo::read(&path)
             && screen.accepts(image.width, image.height)

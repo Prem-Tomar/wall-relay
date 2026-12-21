@@ -1,0 +1,140 @@
+use crate::library::{Display, Photo, Profile};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+#[derive(Default)]
+pub struct Playback {
+    pub items: Vec<Photo>,
+    pub due: Option<Instant>,
+    history: VecDeque<PathBuf>,
+}
+
+impl Playback {
+    pub fn active(&self, p: &Profile) -> bool {
+        p.slides && self.items.len() > 1
+    }
+
+    pub fn schedule(&mut self, p: &Profile, now: Instant) {
+        if self.active(p) && !p.paused {
+            self.due.get_or_insert(now + p.period());
+        } else {
+            self.due = None;
+        }
+    }
+
+    pub fn current(&self, p: &Profile) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|f| Some(&f.path) == p.current.as_ref())
+    }
+
+    pub fn refresh(&mut self, items: Vec<Photo>, p: &Profile, restore: bool) -> Option<PathBuf> {
+        self.items = items;
+        self.history
+            .retain(|path| self.items.iter().any(|i| &i.path == path));
+        if !p.slides
+            && let Some(single) = &p.single
+        {
+            // Never replace a missing or rotated fixed photo with a different one.
+            return ((restore || Some(single) != p.current.as_ref())
+                && self.items.iter().any(|f| &f.path == single))
+            .then(|| single.clone());
+        }
+        match self.current(p) {
+            Some(_) if !restore => None,
+            Some(index) => Some(self.items[index].path.clone()),
+            None => self.items.first().map(|f| f.path.clone()),
+        }
+    }
+
+    pub fn step(&mut self, p: &Profile, forward: bool) -> Option<PathBuf> {
+        self.due = None;
+        if !forward && let Some(path) = self.history.pop_back() {
+            return Some(path);
+        }
+        p.next(&self.items, forward)
+    }
+
+    pub fn apply(
+        &mut self,
+        screen: &Display,
+        p: &mut Profile,
+        path: &Path,
+        forward: bool,
+        preview: bool,
+    ) -> Result<(), String> {
+        // A file can be replaced between indexing and a timer firing.
+        let photo = Photo::read(path).ok_or("Cannot open this image.")?;
+        if !screen.accepts(photo.width, photo.height) {
+            return Err(format!(
+                "Choose a {} image for this display.",
+                screen.orientation().to_lowercase()
+            ));
+        }
+        if !preview {
+            crate::mac::apply(&screen.key, path)?;
+        }
+        if forward
+            && let Some(old) = &p.current
+            && path != old
+        {
+            if self.history.len() == 32 {
+                self.history.pop_front();
+            }
+            self.history.push_back(old.clone());
+        }
+        p.current = Some(path.to_owned());
+        self.due = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photos() -> Vec<Photo> {
+        ["a.png", "b.png"]
+            .into_iter()
+            .map(|path| Photo {
+                path: path.into(),
+                width: 7680,
+                height: 4320,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn refresh_preserves_deadline_and_does_not_reapply_current_image() {
+        let mut state = Playback::default();
+        let mut profile = Profile {
+            current: Some("b.png".into()),
+            ..Default::default()
+        };
+        assert_eq!(state.refresh(photos(), &profile, true), profile.current);
+        let now = Instant::now();
+        state.schedule(&profile, now);
+        assert_eq!(state.refresh(photos(), &profile, false), None);
+        state.schedule(&profile, now + profile.period());
+        assert_eq!(state.due, Some(now + profile.period()));
+        profile.paused = true;
+        state.schedule(&profile, now);
+        assert_eq!(state.due, None);
+    }
+
+    #[test]
+    fn fixed_image_is_not_substituted_when_missing() {
+        let mut state = Playback::default();
+        let profile = Profile {
+            slides: false,
+            single: Some("missing.png".into()),
+            ..Default::default()
+        };
+        assert_eq!(state.refresh(photos(), &profile, true), None);
+        state.schedule(&profile, Instant::now());
+        assert_eq!(state.due, None);
+    }
+}
