@@ -64,12 +64,14 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     }
     let path = dir.join("settings.json");
     let config = library::Config::read(&path)?;
+    let software = software || config.software;
+    let background = background && !config.show_on_login;
     let renderer = if software { "software" } else { "femtovg" };
     let result = slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name(renderer.into())
         .select()
-        .and_then(|()| app::run(config, Some(path), background));
+        .and_then(|()| app::run(config, Some(path), background, software));
     if let Err(e) = result {
         if software {
             return Err(e.into());

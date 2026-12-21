@@ -14,7 +14,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::Com::*,
         UI::{Input::KeyboardAndMouse::GetActiveWindow, Shell::*, WindowsAndMessaging::*},
     },
@@ -222,6 +222,44 @@ pub fn activate(window: &slint::Window) {
             let _ = SetForegroundWindow(HWND(win.hwnd.get() as _));
         }
     }
+}
+
+unsafe extern "system" fn window_events(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if msg == WM_SIZE && wp.0 == SIZE_MINIMIZED as usize {
+            wr_event(9);
+        } else if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(window_events), id);
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+pub fn window_options(window: &slint::Window, hide: bool) -> Result<()> {
+    let handle = window.window_handle();
+    if let Ok(h) = handle.window_handle()
+        && let RawWindowHandle::Win32(win) = h.as_raw()
+    {
+        let hwnd = HWND(win.hwnd.get() as _);
+        unsafe {
+            SetWindowSubclass(hwnd, Some(window_events), 1, 0).ok()?;
+            let taskbar: ITaskbarList = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+            taskbar.HrInit()?;
+            if hide {
+                taskbar.DeleteTab(hwnd)?;
+            } else {
+                taskbar.AddTab(hwnd)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 // Hiding the last Slint window already removes the taskbar button.

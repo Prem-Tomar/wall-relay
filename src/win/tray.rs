@@ -122,6 +122,7 @@ fn popup(hwnd: HWND) -> Result<()> {
         GetCursorPos(&mut pt)?;
         let menu = CreatePopupMenu()?;
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open WallRelay"));
+        let _ = AppendMenuW(menu, MF_STRING, 10, w!("Settings…"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, flags, 2, w!("Next wallpaper"));
         let _ = AppendMenuW(menu, flags, 3, toggle);

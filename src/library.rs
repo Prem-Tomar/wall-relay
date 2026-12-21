@@ -87,6 +87,10 @@ impl Profile {
 pub struct Config {
     pub displays: BTreeMap<String, Profile>,
     pub quit_on_close: bool,
+    pub minimize_to_tray: bool,
+    pub hide_taskbar: bool,
+    pub show_on_login: bool,
+    pub software: bool,
 }
 impl Config {
     pub fn read(path: &Path) -> Result<Self, String> {

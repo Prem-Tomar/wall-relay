@@ -71,6 +71,7 @@ struct App {
     page: usize,
     folder_start: usize,
     login: bool,
+    software: bool,
     notice: String,
 }
 
@@ -78,10 +79,12 @@ pub fn run(
     config: Config,
     path: Option<PathBuf>,
     background: bool,
+    software: bool,
 ) -> Result<(), slint::PlatformError> {
     let mut app = App {
         config,
         path,
+        software,
         ..Default::default()
     };
     let _session = platform::install(app.path.is_none())?;
@@ -120,14 +123,21 @@ impl App {
         let ui = self.ui.as_ref().unwrap();
         ui.show()?;
         platform::activate(ui.window());
+        #[cfg(windows)]
+        if let Err(e) = platform::window_options(ui.window(), self.config.hide_taskbar) {
+            self.notice = e.to_string();
+            self.render();
+        }
         Ok(())
     }
 
     fn event(&mut self, event: i32) {
         match event {
-            1 => {
+            1 | 10 => {
                 if let Err(e) = self.open() {
                     eprintln!("{e}");
+                } else if event == 10 {
+                    self.ui.as_ref().unwrap().set_prefs(true);
                 }
             }
             2 | 3 => {
@@ -160,7 +170,11 @@ impl App {
             8 if self.config.quit_on_close => {
                 let _ = slint::quit_event_loop();
             }
-            8 => {
+            9 if !self.config.minimize_to_tray && !self.config.hide_taskbar => {}
+            8 | 9 => {
+                if let Some(ui) = &self.ui {
+                    let _ = ui.hide();
+                }
                 self.ui.take();
                 platform::background();
                 self.previews.clear();
@@ -344,6 +358,19 @@ impl App {
         match name {
             "dismiss" => {}
             "background" => self.config.quit_on_close = !self.config.quit_on_close,
+            "minimize" => self.config.minimize_to_tray = !self.config.minimize_to_tray,
+            "show-login" => self.config.show_on_login = !self.config.show_on_login,
+            "software" => self.config.software = !self.config.software,
+            #[cfg(windows)]
+            "taskbar" => {
+                if let Some(ui) = &self.ui {
+                    let hide = !self.config.hide_taskbar;
+                    match platform::window_options(ui.window(), hide) {
+                        Ok(()) => self.config.hide_taskbar = hide,
+                        Err(e) => self.notice = format!("Taskbar setting failed: {e}"),
+                    }
+                }
+            }
             "login" => {
                 if self.path.is_none() {
                     self.notice = "Login settings are disabled in preview mode.".into();

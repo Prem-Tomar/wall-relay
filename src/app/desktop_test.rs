@@ -39,6 +39,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
         );
     }
     let mut app = App {
+        software,
         screens: vec![
             screen("Main display", 0., 2560., 1440., 7680, 4320, false),
             screen("Vertical display", 2560., 1080., 1920., 4320, 7680, false),
@@ -143,6 +144,23 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
         }
         4 => {
             capture(app, "settings")?;
+            #[cfg(windows)]
+            {
+                app.action("minimize", 0, vec![]);
+                app.action("taskbar", 0, vec![]);
+                app.action("taskbar", 0, vec![]);
+                if !app.notice.is_empty() || app.config.hide_taskbar || !app.config.minimize_to_tray
+                {
+                    return Err("Window preferences failed".into());
+                }
+                app.config.quit_on_close = true;
+                app.event(9);
+                if app.ui.is_some() {
+                    return Err("Minimize to tray did not hide the window".into());
+                }
+                app.event(10);
+                app.config.quit_on_close = false;
+            }
             app.event(3);
             if app.players.values().any(|p| p.due.is_some()) {
                 return Err("Global pause failed".into());

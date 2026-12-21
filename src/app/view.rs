@@ -92,6 +92,12 @@ impl App {
         let Some(ui) = &self.ui else { return };
         ui.set_dark(platform::dark());
         ui.set_login(self.login);
+        ui.set_windows(cfg!(windows));
+        ui.set_show_login(self.config.show_on_login);
+        ui.set_minimize_tray(self.config.minimize_to_tray || self.config.hide_taskbar);
+        ui.set_show_taskbar(!self.config.hide_taskbar);
+        ui.set_force_software(self.config.software);
+        ui.set_using_software(self.software);
         ui.set_background_mode(!self.config.quit_on_close);
         ui.set_notice(self.notice.as_str().into());
         let screens = &self.screens;
