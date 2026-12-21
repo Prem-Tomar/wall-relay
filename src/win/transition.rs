@@ -1,5 +1,6 @@
-//! A short-lived, non-interactive child behind Explorer's icon view. Paint
-//! only the previous wallpaper, never a screenshot or a top-level overlay.
+//! Short-lived, non-interactive children of the desktop. Some Explorer
+//! versions paint a fully opaque wallpaper in the same view as the icons.
+//! Keep the animation above that view, with holes over the desktop items.
 use super::{desktop, imaging, take_string};
 use crate::{
     library::{Display, Fit},
@@ -7,8 +8,15 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 use windows::{
-    Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*},
-    core::{BOOL, HSTRING, w},
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        UI::{
+            Accessibility::{AccessibleObjectFromWindow, IAccessible},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{BOOL, HSTRING, Interface, w},
 };
 
 pub fn animations_enabled() -> bool {
@@ -25,19 +33,102 @@ pub fn animations_enabled() -> bool {
     }
 }
 
-// Avoid sending private shell commands, moving Explorer windows or creating
-// a foreground window when a separate wallpaper surface isn't available.
+// The icon view can move into a WorkerW on older versions of Explorer.
+// Only accept a desktop host belonging to the shell process.
 fn host() -> Option<(HWND, HWND)> {
     unsafe {
         let shell = GetShellWindow();
         if shell.is_invalid() {
             return None;
         }
-        let icons = FindWindowExW(Some(shell), None, w!("SHELLDLL_DefView"), None).ok()?;
-        Some((shell, icons))
+        let mut pid = 0;
+        GetWindowThreadProcessId(shell, Some(&mut pid));
+        let mut parent = shell;
+        let mut worker = None;
+        loop {
+            let mut owner = 0;
+            GetWindowThreadProcessId(parent, Some(&mut owner));
+            if pid != 0
+                && pid == owner
+                && IsWindowVisible(parent).as_bool()
+                && let Ok(icons) = FindWindowExW(Some(parent), None, w!("SHELLDLL_DefView"), None)
+            {
+                return Some((parent, icons));
+            }
+            parent = FindWindowExW(None, worker, w!("WorkerW"), None).ok()?;
+            worker = Some(parent);
+        }
     }
 }
 
+struct Region(HRGN);
+impl Drop for Region {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.0.into());
+        }
+    }
+}
+impl Region {
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Option<Self> {
+        let r = unsafe { CreateRectRgn(left, top, right, bottom) };
+        (!r.is_invalid()).then(|| Self(r))
+    }
+    fn apply(self, window: HWND, icons: Option<&Region>) {
+        unsafe {
+            if let Some(icons) = icons {
+                CombineRgn(Some(self.0), Some(self.0), Some(icons.0), RGN_DIFF);
+            }
+            if SetWindowRgn(window, Some(self.0), true) != 0 {
+                // Ownership moved to the window.
+                std::mem::forget(self);
+            }
+        }
+    }
+}
+
+// Query only item bounds, never labels, file paths or screen contents.
+// Use the same cutouts for the first frame and every subsequent wipe.
+fn desktop_items(icons: HWND, origin: POINT, width: i32, height: i32) -> Option<Region> {
+    unsafe {
+        let list = FindWindowExW(Some(icons), None, w!("SysListView32"), None).ok()?;
+        if !IsWindowVisible(list).as_bool() {
+            return None;
+        }
+        let mut ptr = std::ptr::null_mut();
+        AccessibleObjectFromWindow(list, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut ptr)
+            .ok()?;
+        if ptr.is_null() {
+            return None;
+        }
+        let items = IAccessible::from_raw(ptr);
+        let count = items.accChildCount().ok()?;
+        let mut cutouts: Option<Region> = None;
+        for id in 1..=count {
+            let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+            if items
+                .accLocation(&mut x, &mut y, &mut w, &mut h, &id.into())
+                .is_err()
+                || w <= 0
+                || h <= 0
+            {
+                continue;
+            }
+            let x = x - origin.x;
+            let y = y - origin.y;
+            if x >= width || y >= height || x + w <= 0 || y + h <= 0 {
+                continue;
+            }
+            let item = Region::rect(x, y, x + w, y + h)?;
+            if let Some(all) = &cutouts {
+                CombineRgn(Some(all.0), Some(all.0), Some(item.0), RGN_OR);
+            } else {
+                cutouts = Some(item);
+            }
+        }
+        cutouts
+    }
+}
 struct Bitmap(HBITMAP);
 impl Drop for Bitmap {
     fn drop(&mut self) {
@@ -154,6 +245,9 @@ fn render(path: &Path, fit: Fit, w: i32, h: i32, background: COLORREF) -> Option
 pub struct Cover {
     window: HWND,
     bitmap: Bitmap,
+    cutouts: Option<Region>,
+    parent: HWND,
+    icons: HWND,
     width: i32,
     height: i32,
 }
@@ -199,6 +293,9 @@ impl Cover {
         bitmap: Bitmap,
     ) -> Option<Self> {
         unsafe {
+            let mut offset = origin;
+            ClientToScreen(parent, &mut offset).ok().ok()?;
+            let cutouts = desktop_items(icons, offset, width, height);
             // SS_BITMAP. The control and bitmap have exactly the monitor size.
             let window = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOPARENTNOTIFY,
@@ -218,6 +315,9 @@ impl Cover {
             let cover = Self {
                 window,
                 bitmap,
+                parent,
+                icons,
+                cutouts,
                 width,
                 height,
             };
@@ -228,9 +328,14 @@ impl Cover {
                 Some(LPARAM(cover.bitmap.0.0 as isize)),
             );
             SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA).ok()?;
+            if cover.cutouts.is_some() {
+                Region::rect(0, 0, width, height)?.apply(window, cover.cutouts.as_ref());
+            }
+            // HWND_TOP is scoped to siblings by WS_CHILD. It cannot put
+            // the animation above app windows or the taskbar.
             SetWindowPos(
                 window,
-                Some(icons),
+                Some(HWND_TOP),
                 origin.x,
                 origin.y,
                 width,
@@ -240,6 +345,30 @@ impl Cover {
             .ok()?;
             let _ = UpdateWindow(window);
             Some(cover)
+        }
+    }
+
+    fn ready(&self) -> bool {
+        unsafe {
+            if !IsWindow(Some(self.window)).as_bool()
+                || GetParent(self.window).ok() != Some(self.parent)
+            {
+                return false;
+            }
+            // SetWallpaper can reorder the desktop children after the
+            // cover is first shown. Move only our own child if needed.
+            if GetTopWindow(Some(self.parent)).ok() == Some(self.icons) {
+                let _ = SetWindowPos(
+                    self.window,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                );
+            }
+            true
         }
     }
 
@@ -261,7 +390,7 @@ impl Cover {
             ..Default::default()
         };
         unsafe {
-            if !IsWindow(Some(self.window)).as_bool() {
+            if !self.ready() {
                 return;
             }
             let dc = GetDC(Some(self.window));
@@ -290,7 +419,7 @@ impl Cover {
 
     pub fn reveal(&self, frame: &Frame) {
         unsafe {
-            if !IsWindow(Some(self.window)).as_bool() {
+            if !self.ready() {
                 return;
             }
             if !frame.counts.is_empty() {
@@ -303,9 +432,8 @@ impl Cover {
                     })
                     .collect();
                 let region = CreatePolyPolygonRgn(points.as_ptr(), &frame.counts, ALTERNATE);
-                // A successful call transfers region ownership to Windows.
-                if !region.is_invalid() && SetWindowRgn(self.window, Some(region), true) == 0 {
-                    let _ = DeleteObject(region.into());
+                if !region.is_invalid() {
+                    Region(region).apply(self.window, self.cutouts.as_ref());
                 }
             } else {
                 let alpha = (255. * frame.alpha).round() as u8;
@@ -339,6 +467,126 @@ impl Drop for Cover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::{Graphics::Dwm::DwmFlush, UI::HiDpi::*};
+
+    const BLUE: [u8; 3] = [45, 130, 208];
+    const GREEN: [u8; 3] = [48, 195, 117];
+
+    fn patch(host: HWND, icons: HWND, pt: POINT, color: [u8; 3]) -> Cover {
+        unsafe {
+            let dc = GetDC(None);
+            let bitmap = Bitmap(CreateCompatibleBitmap(dc, 24, 16));
+            let _ = ReleaseDC(None, dc);
+            let dc = CreateCompatibleDC(None);
+            let old = SelectObject(dc, bitmap.0.into());
+            let [r, g, b] = color;
+            let brush = CreateSolidBrush(COLORREF(u32::from_le_bytes([r, g, b, 0])));
+            FillRect(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: 24,
+                    bottom: 16,
+                },
+                brush,
+            );
+            let _ = DeleteObject(brush.into());
+            SelectObject(dc, old);
+            let _ = DeleteDC(dc);
+            let mut origin = POINT {
+                x: pt.x - 12,
+                y: pt.y - 8,
+            };
+            ScreenToClient(host, &mut origin).ok().unwrap();
+            Cover::attach(host, icons, origin, 24, 16, bitmap).expect("Creating a desktop patch")
+        }
+    }
+    // Compare only the known test colors within our small synthetic surface.
+    fn check_patch(pt: POINT, left: [u8; 3], right: [u8; 3], label: &str) {
+        unsafe {
+            let _ = GdiFlush();
+            let _ = DwmFlush();
+            std::thread::sleep(std::time::Duration::from_millis(65));
+            let dc = GetDC(None);
+            let matches = |dx: i32, rgb: [u8; 3]| {
+                let actual = GetPixel(dc, pt.x + dx, pt.y).0.to_le_bytes();
+                rgb.into_iter().zip(actual).all(|(a, b)| a.abs_diff(b) < 16)
+            };
+            let ok = matches(-6, left) && matches(6, right);
+            let _ = ReleaseDC(None, dc);
+            assert!(ok, "{label} failed to reach the monitor");
+            println!("{label} visible");
+        }
+    }
+    #[test]
+    #[ignore = "briefly draws test colors on exposed wallpaper"]
+    fn visible_desktop_frames() {
+        use crate::transitions::Transition;
+        unsafe {
+            let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let (shell, icons) = host().expect("Missing Explorer host");
+            let mut tested = 0;
+            for screen in crate::platform::displays().unwrap() {
+                let items = desktop_items(
+                    icons,
+                    POINT {
+                        x: screen.x as i32,
+                        y: screen.y as i32,
+                    },
+                    screen.width as i32,
+                    screen.height as i32,
+                );
+                let point =
+                    (1..=6)
+                        .flat_map(|x| (1..=6).map(move |y| (x, y)))
+                        .find_map(|(i, j)| {
+                            let (x, y) =
+                                (screen.width as i32 * i / 7, screen.height as i32 * j / 7);
+                            let pt = POINT {
+                                x: screen.x as i32 + x,
+                                y: screen.y as i32 + y,
+                            };
+                            let rect = RECT {
+                                left: x - 12,
+                                top: y - 8,
+                                right: x + 12,
+                                bottom: y + 8,
+                            };
+                            (GetAncestor(WindowFromPoint(pt), GA_ROOT) == shell
+                                && !items
+                                    .as_ref()
+                                    .is_some_and(|r| RectInRegion(r.0, &rect).as_bool()))
+                            .then_some(pt)
+                        });
+                let Some(pt) = point else { continue };
+                tested += 1;
+                println!(
+                    "{}: desktop surface, icon cutouts={}",
+                    screen.name,
+                    items.is_some()
+                );
+                let base = patch(shell, icons, pt, BLUE);
+                check_patch(pt, BLUE, BLUE, "Initial desktop frame");
+                let top = patch(shell, icons, pt, GREEN);
+                check_patch(pt, GREEN, GREEN, "Outgoing slideshow frame");
+                top.reveal(&Transition::Crossfade.frame(0.5, 1.5));
+                check_patch(pt, [47, 163, 163], [47, 163, 163], "Half fade");
+                top.reveal(&Transition::Crossfade.frame(0., 1.5));
+                top.reveal(&Transition::WipeLeft.frame(0.5, 1.5));
+                check_patch(pt, GREEN, BLUE, "Partial wipe");
+                drop(top);
+                let mut card = tiny_skia::Pixmap::new(12, 8).unwrap();
+                for [r, g, b] in [[168, 77, 201], GREEN] {
+                    card.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+                    base.show_cards(&card);
+                    check_patch(pt, [r, g, b], [r, g, b], "Collage card");
+                }
+                assert_eq!(GetAncestor(WindowFromPoint(pt), GA_ROOT), shell);
+            }
+            assert!(tested > 0, "Expose desktop space to test visibility");
+        }
+    }
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn check_wallpaper_host() {
