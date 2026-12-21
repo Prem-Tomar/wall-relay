@@ -1,0 +1,42 @@
+# Desktop verification
+
+Results from 21 December 2026 follow the [desktop roadmap](https://github.com/Prem-Tomar/wall-relay/issues/29). The Windows host ran Windows 11 x64 build 26300. The automated tests left live wallpapers, display modes and sign-in preferences unchanged.
+
+## Release targets
+
+| Target | What ran | Remaining checks |
+| --- | --- | --- |
+| Intel Mac (#20) | Packaging script passed a shell syntax check on Windows | Build on macOS, verify the bundle and run both renderers and the hardware checklist |
+| Windows x64 (#21) | Release build, architecture check, temporary installation, installed file comparison, uninstall, launch, second-instance activation and clean shutdown | Windows 10, additional CPU and GPU models, live changes, login and upgrade |
+| Apple silicon (#22) | Packaging script passed a shell syntax check on Windows | Build natively, confirm arm64 with lipo, repeat the Mac tests, check scaled modes |
+| Windows 11 ARM64 (#23) | Cross-compiled the desktop app, checked the ARM64 PE machine type and packaged it | Install and run on ARM64 hardware, verify driver behavior and both renderers |
+
+The x64 install test disabled optional shortcuts and startup. Windows executables and installers are unsigned. The installer contains the desktop app and license. The Go CLI has its own development and verification path.
+
+## Reproduce the automated checks
+
+Run `python scripts/regression.py` in a graphical session. The runner builds with the locked dependencies and writes logs, a summary and JSON metrics under `target/regression`. UI snapshots go to `target/ui-test`. The last run passed all 15 Rust tests and the following two desktop runs.
+
+| Renderer | First preview | Longest interval on a 300 ms timer | Peak working set |
+| --- | ---: | ---: | ---: |
+| Software | 328 ms | 301 ms | 69.3 MiB |
+| FemtoVG | 490 ms | 352 ms | 164.4 MiB |
+
+These single-run measurements include startup and loading generated photos. They describe this host only. Twelve 8K JPEGs supplied the image workload. A separate color pattern checked that the renderer cropped both sides of a 16∶9 image in a 16∶10 frame without stretching it.
+
+| Area | Expected and observed in the passing run |
+| --- | --- |
+| Discovery and recovery (#1–4) | Real enumeration found a 3840 × 2400 laptop panel and three 3840 × 2160 external monitors. Simulations rejected duplicate identities, restored rejected previews and rolled back an expired preview. |
+| Modes and layouts (#5–10) | Simulated checks distinguished HiDPI variants, detected substituted refresh rates, invalid spacing and missing modes, preserved an independent third screen during mirror preview and rejected an incompatible mirror. |
+| Playback and profiles (#11–16) | Simulations exercised orientation filtering, previous and next, pause, close and reopen, shortcut assignment, profile persistence, Work → Gaming → Work, loss of a saved photo during confirmation and reconnect after device reordering. |
+| Desktop commands (#24) | The packaged x64 app served 11 simultaneous discovery requests and rejected a detached target. The session marker disappeared on exit. Simulations covered malformed data, version errors and expiry after a client left a preview. |
+| Hardware investigations (#17–18) | Windows reported HDR available on two displays and unsupported on two. The brightness query is opt-in and was not exercised on hardware. Neither control writes a hardware setting. |
+
+## Native hardware checklist
+
+1. Record the OS build, CPU architecture, GPU, driver, connector, dock, screen IDs, modes, scaling, arrangement and existing wallpaper choices. Use a test account. Save the starting setup and confirm the OS display settings are accessible.
+2. Install the package, check the optional shortcuts and open at login. Verify a second launch reopens the running instance. Exercise minimize, close, restore and Quit. Sign out and back in to verify the selected startup behavior.
+3. Identify each monitor and compare its number with the map. Test a supported temporary mode with no confirmation. After 15 seconds, compare every position, rate and orientation to the baseline. Repeat with Keep and Revert. Test a mirror pair beside a third independent screen where supported.
+4. Assign different photos and slideshows. Inspect fill on a physical 8K display if available. Rotate, extend, sleep, wake and reconnect. Check that a partial dock never restores the full setup and that the correct full setup prompts once.
+5. Verify global shortcut registration and conflict handling from another application. Repeat the [command examples](desktop-commands.md) with the optional client once available.
+6. Restore the original display, wallpaper, shortcut and login settings. Record unsupported combinations and any manual recovery required. Keep the related issue open until the expected behavior has been observed on its target hardware.

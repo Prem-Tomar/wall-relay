@@ -1,6 +1,6 @@
 # WallRelay
 
-WallRelay lets you pick a wallpaper or run an independent slideshow on each display. It runs on **Windows 10 and 11** and **Intel Macs running macOS 12 or later**. It uses Rust, Slint and native desktop APIs.
+WallRelay manages display layouts, wallpapers and independent slideshows. It uses Rust, Slint and native desktop APIs. Build targets include Windows 10 and 11 x64, Windows 11 ARM64 and macOS 12 or later on Intel and Apple silicon. See the [verification matrix](docs/verification.md) for tested configurations.
 
 ![WallRelay showing three displays, two landscape and one portrait, with a six-image wallpaper grid](docs/wallrelay.png)
 
@@ -19,7 +19,9 @@ Install Rust 1.96 or newer with the MSVC toolchain and Visual Studio Build Tools
 
 To produce `dist\WallRelay-Setup.exe`, install Inno Setup 7 and run `.\scripts\build-installer.ps1`. Use `-Compiler` to specify a custom path to ISCC.exe. Uninstall from Windows Settings. Your wallpaper files and profiles are retained.
 
-The script produces an unsigned executable. Keep it in a permanent location before enabling **Open at login**. Left-click the system tray icon to open the window or right-click it for playback controls and **Quit**. Launching the executable again reopens the running instance.
+For Windows 11 ARM64, install the Visual Studio ARM64 C++ build tools and Windows SDK libraries. Run `rustup target add aarch64-pc-windows-msvc` and then `.\scripts\build-installer.ps1 -Arm64` with the ARM64 linker and libraries available. The script checks the executable architecture and writes `dist\arm64\WallRelay.exe` and `dist\WallRelay-Setup-arm64.exe`.
+
+The installers and executables are unsigned. Keep a portable executable in a permanent location before enabling **Open at login**. Left-click the system tray icon to open the window or right-click it for playback controls and **Quit**. Launching the executable again reopens the running instance.
 
 ### macOS
 
@@ -30,7 +32,7 @@ Install the Xcode command line tools and Rust 1.96 or newer. To cross-compile th
 open dist/WallRelay.app
 ```
 
-The script builds an x86-64 app and signs it locally. The app is not notarized. Put it in its permanent location before enabling **Open at login**.
+The script builds for the current architecture by default. Use `WALLRELAY_MAC_ARCH=x86_64 ./scripts/build-macos.sh` for the Intel build on Apple silicon. Each build verifies the architecture with `lipo` and replaces the local app bundle. The bundle has an ad hoc signature and is not notarized. Put it in its permanent location before enabling **Open at login**.
 
 ## Set up your displays
 
@@ -40,6 +42,16 @@ The script builds an x86-64 app and signs it locally. The app is not notarized. 
 4. Open the gear menu for login and background preferences. By default, closing the window leaves slideshows running. Use the Windows system tray or macOS menu bar icon to reopen WallRelay, pause or advance all slideshows, or quit.
 
 WallRelay reads subfolders and skips hidden entries. Removing a folder from a profile leaves the files on disk. Profiles are keyed by display ID so they survive disconnection.
+
+### Display layouts and profiles
+
+1. Choose **Identify** to show screen numbers for four seconds. Press Escape to dismiss them sooner. In **Displays**, select a screen by number or click it on the map.
+2. Drag the screen until it shares an edge with another screen. Use the arrows for small adjustments. Pick a resolution, refresh rate and main display. On Windows you can also rotate, mirror or extend. A mirror follows its source wallpaper. Extend it again to restore independent playback.
+3. Choose **Preview changes**. Check the physical screens and select **Keep** within 15 seconds. Choose **Revert** or let the timer expire to undo the changes.
+4. Open **Profiles**, enter a name and choose **Save current desktop**. To switch, select a saved entry and choose **Apply profile**. Wallpaper preferences take effect after confirmation. Enable **Restore on matching display reconnect** to prompt for that profile when the same screens reconnect.
+5. Open Settings to assign keyboard shortcuts for identification, playback or profile previews. Use **Quit** from the tray or menu bar to end background playback and release shortcuts.
+
+Windows scaling is shown for reference. Change it in Windows Display Settings. For macOS rotation and mirroring, use System Settings. Windows shows read-only HDR status where available. **Read external brightness** queries an independent external monitor on demand. A monitor, dock or cable may prevent a reading.
 
 ### Image handling
 
@@ -61,7 +73,7 @@ WallRelay reads subfolders and skips hidden entries. Removing a folder from a pr
 
 ## Testing
 
-Run `cargo test --locked` on either platform. For desktop tests, use `.\scripts\test-windows.ps1` in Windows PowerShell or `./scripts/test-desktop.sh` on macOS.
+Run `python scripts/regression.py` with Python 3 to collect test logs, `summary.txt` and `report.json` in `target/regression`. Use `--unit-only` to skip graphical tests. You can also run `cargo test --locked` and the desktop test directly with `.\scripts\test-windows.ps1` on Windows or `./scripts/test-desktop.sh` on macOS. The desktop app runs independently of Python and the optional CLI. The [local command protocol](docs/desktop-commands.md) describes the Rust interface for client developers.
 
 The desktop test requires a graphical session. It generates twelve 8K JPEGs in `target/Horizons`, opens isolated test windows for both renderers, and writes snapshots to `target/ui-test`. The test simulates two landscape displays and one portrait display without applying real wallpapers or modifying login settings. Check wallpaper changes, display reconnection and launch at login separately on hardware.
 
