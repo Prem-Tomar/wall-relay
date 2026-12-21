@@ -176,15 +176,23 @@ void wr_reopen(void) {
             object:nil userInfo:nil deliverImmediately:YES];
     }
 }
+void wr_background(void) {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+}
 void wr_activate(void) {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp activateIgnoringOtherApps:YES];
     for (NSWindow *win in NSApp.windows)
         if ([win.title isEqual:@"WallRelay"]) [win makeKeyAndOrderFront:nil];
 }
-@interface WRMenu : NSObject
+@interface WRMenu : NSObject <NSApplicationDelegate>
 @property(strong) NSStatusItem *item;
 @end
 @implementation WRMenu
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    wr_event(1);
+    return NO;
+}
 - (void)command:(NSMenuItem *)sender { wr_event((int)sender.tag); }
 - (void)open:(NSNotification *)note { wr_event(1); }
 - (void)changed:(NSNotification *)note { wr_event(5); }
@@ -195,6 +203,7 @@ static WRMenu *owner;
 void wr_install(bool sandboxed) {
     @autoreleasepool {
         owner = [WRMenu new];
+        if (!NSApplication.sharedApplication.delegate) NSApp.delegate = owner;
         owner.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
         NSImage *image = [NSImage imageWithSystemSymbolName:@"photo.on.rectangle" accessibilityDescription:@"WallRelay"];
         if (image) { image.template = YES; owner.item.button.image = image; }
@@ -208,6 +217,9 @@ void wr_install(bool sandboxed) {
             NSMenuItem *item = [menu addItemWithTitle:title action:@selector(command:) keyEquivalent:@""];
             item.target = owner; item.tag = tag;
         }
+        menu.autoenablesItems = NO;
+        [menu itemWithTag:2].enabled = NO;
+        [menu itemWithTag:3].enabled = NO;
         owner.item.menu = menu;
         [NSNotificationCenter.defaultCenter addObserver:owner selector:@selector(changed:)
             name:NSApplicationDidChangeScreenParametersNotification object:nil];

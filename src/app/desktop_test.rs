@@ -58,8 +58,10 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
         p.folders.push(folder.clone());
     }
     app.connect();
-    app.open()?;
+    mac::background();
     APP.set(Some(app));
+    // Start with no windows, just like a login launch, then open from the menu.
+    Timer::single_shot(Duration::from_millis(250), || super::wr_event(1));
     let check = Timer::default();
     let start = Instant::now();
     let mut step = 0;
@@ -69,7 +71,10 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
             std::process::exit(1);
         }
         with_app(|app| {
-            if app.scanning || app.previews.wanted.len() != app.previews.images.len() {
+            if app.ui.is_none()
+                || app.scanning
+                || app.previews.wanted.len() != app.previews.images.len()
+            {
                 return;
             }
             let result = exercise(app, step);

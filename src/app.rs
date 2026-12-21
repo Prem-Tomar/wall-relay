@@ -88,6 +88,8 @@ pub fn run(
     app.enumerate();
     if !background {
         app.open()?;
+    } else {
+        mac::background();
     }
     APP.set(Some(app));
     let result = slint::run_event_loop_until_quit();
@@ -152,6 +154,7 @@ impl App {
             }
             8 => {
                 self.ui.take();
+                mac::background();
                 self.previews.clear();
             }
             _ => {}
@@ -240,13 +243,16 @@ impl App {
     }
 
     fn apply(&mut self, key: &str, path: PathBuf, forward: bool) -> bool {
-        let Some(screen) = self.screens.iter().find(|d| d.key == key) else {
+        let Some(screen) = self.screens.iter_mut().find(|d| d.key == key) else {
             return false;
         };
         let profile = self.config.displays.get_mut(key).unwrap();
         let player = self.players.get_mut(key).unwrap();
         match player.apply(screen, profile, &path, forward, self.path.is_none()) {
-            Ok(()) => true,
+            Ok(()) => {
+                screen.desktop = path;
+                true
+            }
             Err(e) => {
                 self.notice = e;
                 false

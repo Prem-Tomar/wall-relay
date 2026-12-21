@@ -16,6 +16,7 @@ unsafe extern "C" {
     fn wr_gpu() -> bool;
     fn wr_reopen();
     fn wr_activate();
+    fn wr_background();
     fn wr_install(test: bool);
     fn wr_update_menu(paused: bool, enabled: bool);
     fn wr_dark() -> bool;
@@ -92,6 +93,9 @@ pub fn reopen() {
 }
 pub fn activate() {
     unsafe { wr_activate() }
+}
+pub fn background() {
+    unsafe { wr_background() }
 }
 pub fn install(test: bool) {
     unsafe { wr_install(test) }
