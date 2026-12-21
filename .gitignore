@@ -1,0 +1,7 @@
+/target/
+/dist/
+# Local framework comparison and generated test fixtures
+/benchmarks/
+.DS_Store
+*.xcuserstate
+*.swp
