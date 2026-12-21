@@ -9,7 +9,14 @@ fn main() {
         .flag("-fblocks")
         .flag("-Wno-unused-parameter")
         .compile("wallrelay_macos");
-    for fw in ["AppKit", "CoreGraphics", "ImageIO", "CoreServices", "UniformTypeIdentifiers", "OpenGL"] {
+    for fw in [
+        "AppKit",
+        "CoreGraphics",
+        "ImageIO",
+        "CoreServices",
+        "UniformTypeIdentifiers",
+        "OpenGL",
+    ] {
         println!("cargo:rustc-link-lib=framework={fw}");
     }
 }

@@ -1,0 +1,422 @@
+mod view;
+
+use crate::{
+    WallRelay,
+    library::{self, Config, Display, Scan},
+    mac,
+    playback::Playback,
+};
+use slint::{ComponentHandle, Timer, TimerMode};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const INTERVALS: [u32; 6] = [1, 5, 15, 30, 60, 1440];
+const PAGE_SIZE: usize = 6;
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app(f: impl FnOnce(&mut App)) {
+    APP.with_borrow_mut(|app| {
+        if let Some(app) = app {
+            f(app);
+        }
+    });
+}
+
+// Native callbacks are posted, never dispatched while AppKit owns a modal run loop.
+#[unsafe(no_mangle)]
+pub extern "C" fn wr_event(event: i32) {
+    let _ = slint::invoke_from_event_loop(move || with_app(|app| app.event(event)));
+}
+
+#[derive(Default)]
+struct Generation(Arc<AtomicUsize>);
+impl Generation {
+    fn start(&self) -> impl Fn() -> bool + Send + 'static {
+        let state = self.0.clone();
+        let id = state.fetch_add(1, Ordering::Relaxed) + 1;
+        move || state.load(Ordering::Relaxed) != id
+    }
+}
+
+#[derive(Default)]
+struct App {
+    config: Config,
+    path: Option<PathBuf>,
+    screens: Vec<Display>,
+    selected: String,
+    players: HashMap<String, Playback>,
+    clock: Timer,
+    reconnect: Timer,
+    scan: Generation,
+    scanning: bool,
+    restore: bool,
+    ui: Option<WallRelay>,
+    previews: view::Previews,
+    page: usize,
+    folder_start: usize,
+    login: bool,
+    notice: String,
+}
+
+pub fn run(
+    config: Config,
+    path: Option<PathBuf>,
+    background: bool,
+) -> Result<(), slint::PlatformError> {
+    let mut app = App {
+        config,
+        path,
+        ..Default::default()
+    };
+    mac::install(app.path.is_none());
+    app.login = app.path.is_some() && mac::login();
+    app.enumerate();
+    if !background {
+        app.open()?;
+    }
+    APP.set(Some(app));
+    let result = slint::run_event_loop_until_quit();
+    APP.set(None);
+    result
+}
+
+impl App {
+    fn open(&mut self) -> Result<(), slint::PlatformError> {
+        if self.ui.is_none() {
+            let ui = WallRelay::new()?;
+            ui.on_action(|name, index| {
+                let paths = match name.as_str() {
+                    "add" => mac::pick(true),
+                    "choose" => mac::pick(false),
+                    _ => vec![],
+                };
+                with_app(|app| app.action(name.as_str(), index, paths));
+            });
+            ui.window().on_close_requested(|| {
+                wr_event(8);
+                slint::CloseRequestResponse::HideWindow
+            });
+            self.ui = Some(ui);
+        }
+        self.render();
+        self.ui.as_ref().unwrap().show()?;
+        mac::activate();
+        Ok(())
+    }
+
+    fn event(&mut self, event: i32) {
+        match event {
+            1 => {
+                if let Err(e) = self.open() {
+                    eprintln!("{e}");
+                }
+            }
+            2 | 3 => {
+                let (keys, paused) = self.slideshows();
+                for key in keys {
+                    if event == 2 {
+                        self.step(&key, true);
+                    } else {
+                        self.profile(&key).paused = !paused;
+                    }
+                }
+                self.update();
+            }
+            4 => {
+                let _ = slint::quit_event_loop();
+            }
+            5 => self
+                .reconnect
+                .start(TimerMode::SingleShot, Duration::from_millis(500), || {
+                    with_app(App::enumerate)
+                }),
+            6 => self.rescan(false),
+            7 => self.render(),
+            8 if self.config.quit_on_close => {
+                let _ = slint::quit_event_loop();
+            }
+            8 => {
+                self.ui.take();
+                self.previews.clear();
+            }
+            _ => {}
+        }
+    }
+
+    fn enumerate(&mut self) {
+        match mac::displays() {
+            Ok(screens) => self.screens = screens,
+            Err(e) => {
+                self.notice = e;
+                self.render();
+                return;
+            }
+        }
+        if !self.screens.iter().any(|d| d.key == self.selected) {
+            self.selected = self
+                .screens
+                .first()
+                .map(|s| s.key.clone())
+                .unwrap_or_default();
+            self.page = 0;
+            self.folder_start = 0;
+        }
+        self.players.clear();
+        for screen in &self.screens {
+            self.players.insert(screen.key.clone(), Playback::default());
+            self.config.displays.entry(screen.key.clone()).or_default();
+        }
+        self.restore = true;
+        self.rescan(true);
+    }
+
+    fn profile(&mut self, key: &str) -> &mut library::Profile {
+        self.config.displays.get_mut(key).unwrap()
+    }
+
+    fn rescan(&mut self, sources_changed: bool) {
+        let jobs: Vec<_> = self
+            .screens
+            .iter()
+            .map(|d| (d.clone(), self.config.displays[&d.key].clone()))
+            .collect();
+        if sources_changed && self.path.is_some() {
+            let folders: BTreeSet<_> = jobs
+                .iter()
+                .flat_map(|(_, p)| p.folders.iter().cloned())
+                .collect();
+            mac::watch(&folders.into_iter().collect::<Vec<_>>());
+        }
+        if !sources_changed {
+            self.previews.clear();
+        }
+        self.scanning = true;
+        let cancelled = self.scan.start();
+        std::thread::spawn(move || {
+            if let Some(result) = library::scan(jobs, &cancelled) {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if !cancelled() {
+                        with_app(|app| app.finish_scan(result));
+                    }
+                });
+            }
+        });
+        self.render();
+    }
+
+    fn finish_scan(&mut self, scan: Scan) {
+        self.scanning = false;
+        if scan.unreadable > 0 {
+            self.notice = format!("Skipped {} unreadable files or folders.", scan.unreadable);
+        }
+        let restore = std::mem::take(&mut self.restore);
+        for (key, items) in scan.files {
+            let player = self.players.get_mut(&key).unwrap();
+            if let Some(path) = player.refresh(items, &self.config.displays[&key], restore) {
+                self.apply(&key, path, false);
+            }
+        }
+        self.reveal();
+        self.update();
+    }
+
+    fn apply(&mut self, key: &str, path: PathBuf, forward: bool) -> bool {
+        let Some(screen) = self.screens.iter().find(|d| d.key == key) else {
+            return false;
+        };
+        let profile = self.config.displays.get_mut(key).unwrap();
+        let player = self.players.get_mut(key).unwrap();
+        match player.apply(screen, profile, &path, forward, self.path.is_none()) {
+            Ok(()) => true,
+            Err(e) => {
+                self.notice = e;
+                false
+            }
+        }
+    }
+
+    fn step(&mut self, key: &str, forward: bool) {
+        let player = self.players.get_mut(key).unwrap();
+        if let Some(path) = player.step(&self.config.displays[key], forward) {
+            self.apply(key, path, forward);
+        }
+        if key == self.selected {
+            self.reveal();
+        }
+    }
+
+    fn reveal(&mut self) {
+        if let Some(player) = self.players.get(&self.selected) {
+            self.page = player
+                .current(&self.config.displays[&self.selected])
+                .unwrap_or(0)
+                / PAGE_SIZE;
+        }
+    }
+
+    fn slideshows(&self) -> (Vec<String>, bool) {
+        let keys: Vec<_> = self
+            .players
+            .iter()
+            .filter(|(k, p)| p.active(&self.config.displays[*k]))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let paused = !keys.is_empty() && keys.iter().all(|k| self.config.displays[k].paused);
+        (keys, paused)
+    }
+
+    fn update(&mut self) {
+        let now = Instant::now();
+        for (key, player) in &mut self.players {
+            player.schedule(&self.config.displays[key], now);
+        }
+        self.clock.stop();
+        if let Some(due) = self.players.values().filter_map(|p| p.due).min() {
+            self.clock.start(
+                TimerMode::SingleShot,
+                due.saturating_duration_since(now),
+                || with_app(App::tick),
+            );
+        }
+        let (active, paused) = self.slideshows();
+        mac::menu(paused, !active.is_empty());
+        if let Some(path) = &self.path
+            && let Err(e) = self.config.save(path)
+        {
+            self.notice = e;
+        }
+        self.render();
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let due: Vec<_> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.due.is_some_and(|d| d <= now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in due {
+            self.step(&key, true);
+        }
+        self.update();
+    }
+}
+
+impl App {
+    fn action(&mut self, name: &str, index: i32, paths: Vec<PathBuf>) {
+        let key = self.selected.clone();
+        self.notice.clear();
+        let mut rescan = false;
+        match name {
+            "dismiss" => {}
+            "background" => self.config.quit_on_close = !self.config.quit_on_close,
+            "login" => {
+                if self.path.is_none() {
+                    self.notice = "Login settings are disabled in preview mode.".into();
+                } else if let Err(e) = mac::set_login(!self.login) {
+                    self.notice = e;
+                } else {
+                    self.login = mac::login();
+                }
+            }
+            "monitor" => {
+                if let Some(d) = self.screens.get(index as usize) {
+                    self.selected = d.key.clone();
+                    self.folder_start = 0;
+                    self.reveal();
+                }
+            }
+            _ if key.is_empty() => return,
+            "page" => self.page = self.page.saturating_add_signed(index as isize),
+            "folders" => {
+                self.folder_start += 2;
+                if self.folder_start >= self.profile(&key).folders.len() {
+                    self.folder_start = 0;
+                }
+            }
+            "add" => {
+                let p = self.profile(&key);
+                for path in paths {
+                    if !p.folders.contains(&path) {
+                        p.folders.push(path);
+                        rescan = true;
+                    }
+                }
+                self.folder_start = p.folders.len().saturating_sub(1) / 2 * 2;
+            }
+            "remove" => {
+                let p = self.profile(&key);
+                if (index as usize) < p.folders.len() {
+                    p.folders.remove(index as usize);
+                    self.folder_start = 0;
+                    rescan = true;
+                }
+            }
+            "choose" => {
+                if let Some(path) = paths.into_iter().next()
+                    && self.apply(&key, path.clone(), false)
+                {
+                    let p = self.profile(&key);
+                    p.slides = false;
+                    p.single = Some(path);
+                    rescan = true;
+                }
+            }
+            "single" | "slides" => {
+                let p = self.profile(&key);
+                if p.slides == (name == "slides") {
+                    return;
+                }
+                p.slides = name == "slides";
+                p.paused = false;
+                rescan = true;
+            }
+            "interval" => {
+                if let Some(&m) = INTERVALS.get(index as usize) {
+                    self.profile(&key).minutes = m;
+                    self.players.get_mut(&key).unwrap().due = None;
+                }
+            }
+            "shuffle" => {
+                let p = self.profile(&key);
+                p.shuffle = !p.shuffle;
+            }
+            "pause" => {
+                let p = self.profile(&key);
+                p.paused = !p.paused;
+            }
+            "next" | "previous" => self.step(&key, name == "next"),
+            "tile" => {
+                if let Some(photo) = self.players[&key]
+                    .items
+                    .get(self.page * PAGE_SIZE + index as usize)
+                {
+                    let path = photo.path.clone();
+                    if self.apply(&key, path.clone(), true) && !self.config.displays[&key].slides {
+                        self.profile(&key).single = Some(path);
+                        rescan = true;
+                    }
+                }
+            }
+            _ => return,
+        }
+        if rescan {
+            self.players.insert(key, Playback::default());
+            self.page = 0;
+            self.rescan(true);
+        }
+        self.update();
+    }
+}

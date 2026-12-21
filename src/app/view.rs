@@ -1,0 +1,218 @@
+use super::{App, Generation, INTERVALS, PAGE_SIZE, with_app};
+use crate::{Monitor, Tile, mac};
+use slint::{Image, ModelRc, SharedPixelBuffer, SharedString, VecModel};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+#[derive(Default)]
+pub(super) struct Previews {
+    generation: Generation,
+    wanted: Vec<PathBuf>,
+    images: HashMap<PathBuf, Image>,
+}
+
+impl Previews {
+    pub(super) fn clear(&mut self) {
+        drop(self.generation.start());
+        self.wanted.clear();
+        self.images.clear();
+    }
+
+    fn get(&self, path: &Path) -> Image {
+        self.images.get(path).cloned().unwrap_or_default()
+    }
+
+    fn request(&mut self, mut wanted: Vec<PathBuf>) {
+        wanted.retain(|p| !p.as_os_str().is_empty());
+        wanted.sort();
+        wanted.dedup();
+        if wanted == self.wanted {
+            return;
+        }
+        self.wanted = wanted;
+        self.images.retain(|path, _| self.wanted.contains(path));
+        let cancelled = self.generation.start();
+        let missing: Vec<_> = self
+            .wanted
+            .iter()
+            .filter(|p| !self.images.contains_key(*p))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let mut decoded = Vec::new();
+            for path in missing {
+                if cancelled() {
+                    return;
+                }
+                let pixels = mac::thumb(&path);
+                decoded.push((path, pixels));
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                if cancelled() {
+                    return;
+                }
+                with_app(|app| {
+                    for (path, pixels) in decoded {
+                        let image = pixels
+                            .map(|p| {
+                                let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(p.w, p.h);
+                                buf.make_mut_bytes().copy_from_slice(&p.rgba);
+                                Image::from_rgba8_premultiplied(buf)
+                            })
+                            .unwrap_or_default();
+                        app.previews.images.insert(path, image);
+                    }
+                    app.render();
+                })
+            });
+        });
+    }
+}
+
+fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn filename(path: &Path) -> SharedString {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .as_ref()
+        .into()
+}
+
+impl App {
+    pub(super) fn render(&mut self) {
+        let Some(ui) = &self.ui else { return };
+        ui.set_dark(mac::dark());
+        ui.set_login(self.login);
+        ui.set_background_mode(!self.config.quit_on_close);
+        ui.set_notice(self.notice.as_str().into());
+        let screens = &self.screens;
+        let Some(screen) = screens.iter().find(|s| s.key == self.selected) else {
+            ui.set_monitors(Default::default());
+            ui.set_tiles(Default::default());
+            ui.set_folders(Default::default());
+            ui.set_display_name("No active display".into());
+            ui.set_resolution(Default::default());
+            ui.set_details(Default::default());
+            ui.set_filename(Default::default());
+            ui.set_total(0);
+            return;
+        };
+        let left = screens.iter().map(|s| s.x).fold(f32::INFINITY, f32::min);
+        let right = screens
+            .iter()
+            .map(|s| s.x + s.w)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let top = screens.iter().map(|s| s.y).fold(f32::INFINITY, f32::min);
+        let bottom = screens
+            .iter()
+            .map(|s| s.y + s.h)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut wanted = Vec::new();
+        let monitors = screens
+            .iter()
+            .map(|s| {
+                let p = &self.config.displays[&s.key];
+                let player = &self.players[&s.key];
+                let path = player
+                    .current(p)
+                    .map(|i| &player.items[i].path)
+                    .unwrap_or(&s.desktop);
+                wanted.push(path.clone());
+                Monitor {
+                    name: s.name.as_str().into(),
+                    laptop: s.builtin,
+                    active: s.key == self.selected,
+                    cx: s.x + (s.w - left - right) / 2.,
+                    cy: s.y + (s.h - top - bottom) / 2.,
+                    w: s.w,
+                    h: s.h,
+                    photo: self.previews.get(path),
+                }
+            })
+            .collect();
+        ui.set_span_w(right - left);
+        ui.set_span_h(bottom - top);
+        ui.set_monitors(model(monitors));
+        ui.set_display_name(screen.name.as_str().into());
+        ui.set_resolution(
+            format!(
+                "{} × {}  ·  {}",
+                screen.width,
+                screen.height,
+                screen.orientation()
+            )
+            .into(),
+        );
+        ui.set_portrait(screen.width < screen.height);
+        let p = &self.config.displays[&self.selected];
+        ui.set_slides(p.slides);
+        ui.set_shuffled(p.shuffle);
+        ui.set_paused(p.paused);
+        ui.set_frequency(INTERVALS.iter().position(|&m| m == p.minutes).unwrap_or(3) as i32);
+        ui.set_folder_start(self.folder_start as i32);
+        ui.set_folder_count(p.folders.len() as i32);
+        ui.set_folders(model(
+            p.folders
+                .iter()
+                .skip(self.folder_start)
+                .take(2)
+                .map(|f| filename(f))
+                .collect(),
+        ));
+        let player = &self.players[&self.selected];
+        let items = &player.items;
+        let pages = items.len().div_ceil(PAGE_SIZE);
+        self.page = self.page.min(pages.saturating_sub(1));
+        ui.set_pages(pages as i32);
+        ui.set_page(self.page as i32);
+        ui.set_total(items.len() as i32);
+        let tiles = items
+            .iter()
+            .skip(self.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .map(|f| {
+                wanted.push(f.path.clone());
+                Tile {
+                    name: filename(&f.path),
+                    active: Some(&f.path) == p.current.as_ref(),
+                    photo: self.previews.get(&f.path),
+                }
+            })
+            .collect();
+        ui.set_tiles(model(tiles));
+        if let Some(i) = player.current(p) {
+            let f = &items[i];
+            ui.set_filename(filename(&f.path));
+            ui.set_details(
+                format!(
+                    "{} × {}  ·  {}  ·  {} of {}",
+                    f.width,
+                    f.height,
+                    screen.orientation(),
+                    i + 1,
+                    items.len()
+                )
+                .into(),
+            );
+        } else {
+            let status = if self.scanning {
+                "Scanning folders…"
+            } else if !p.slides && p.single.is_some() {
+                "Selected image unavailable"
+            } else {
+                "No wallpaper selected"
+            };
+            ui.set_filename(status.into());
+            ui.set_details(format!("{} matching images", items.len()).into());
+        }
+        self.previews.request(wanted);
+    }
+}
