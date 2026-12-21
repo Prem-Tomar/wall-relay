@@ -25,9 +25,9 @@ impl Previews {
     }
 
     fn request(&mut self, mut wanted: Vec<PathBuf>) {
-        wanted.retain(|p| !p.as_os_str().is_empty());
-        wanted.sort();
-        wanted.dedup();
+        // Keep monitor previews ahead of the thumbnail grid.
+        let mut seen = std::collections::HashSet::new();
+        wanted.retain(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()));
         if wanted == self.wanted {
             return;
         }
@@ -44,20 +44,21 @@ impl Previews {
             return;
         }
         std::thread::spawn(move || {
-            let mut decoded = Vec::new();
+            // Rapid page switches must not stack concurrent full-resolution decodes.
+            static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
             for path in missing {
+                let guard = DECODER.lock().unwrap_or_else(|e| e.into_inner());
                 if cancelled() {
                     return;
                 }
                 let pixels = mac::thumb(&path);
-                decoded.push((path, pixels));
-            }
-            let _ = slint::invoke_from_event_loop(move || {
-                if cancelled() {
-                    return;
-                }
-                with_app(|app| {
-                    for (path, pixels) in decoded {
+                drop(guard);
+                let stale = cancelled.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if stale() {
+                        return;
+                    }
+                    with_app(|app| {
                         let image = pixels
                             .map(|p| {
                                 let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(p.w, p.h);
@@ -66,10 +67,10 @@ impl Previews {
                             })
                             .unwrap_or_default();
                         app.previews.images.insert(path, image);
-                    }
-                    app.render();
-                })
-            });
+                        app.render();
+                    })
+                });
+            }
         });
     }
 }

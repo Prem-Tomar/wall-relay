@@ -46,7 +46,7 @@ pub extern "C" fn wr_event(event: i32) {
 #[derive(Default)]
 struct Generation(Arc<AtomicUsize>);
 impl Generation {
-    fn start(&self) -> impl Fn() -> bool + Send + 'static {
+    fn start(&self) -> impl Fn() -> bool + Clone + Send + 'static {
         let state = self.0.clone();
         let id = state.fetch_add(1, Ordering::Relaxed) + 1;
         move || state.load(Ordering::Relaxed) != id
