@@ -97,7 +97,28 @@ Select any screenshot to open it at full size.
 
 WallRelay scans subfolders, skips hidden entries and accounts for EXIF rotation. Square images match square screens. Removing a folder from WallRelay leaves the files on disk.
 
-WallRelay keeps visible previews at up to 800 pixels on the longest side and sends the original file to the desktop. **Fill** crops the edges to preserve proportions. On Windows, applying a wallpaper sets the system-wide fit to **Fill** for every monitor. Each extended screen can still show a different photo.
+WallRelay keeps library previews at up to 800 pixels on the longest side. Single photos and slideshows use the original files on the desktop.
+
+### Make a collage
+
+1. In **Wallpapers**, select a display and click **Collage**. Choose **Add folder…** or **Change folder…**. WallRelay starts with the first slideshow folder if you have one. Portrait and landscape photos can share a collage.
+2. With five or more readable photos, WallRelay suggests a layout. **Do it for me** tries a new group of 5–9 photos and arranges them to reduce cropping. Adjust **Spacing** and choose **Apply collage** to start the automatic slideshow.
+3. To keep a specific composition, click thumbnails to add or remove photos, drag a photo to move it, or select it and drag its blue corner to resize it. Any of those edits switches the draft to **Fixed layout**. **Auto-align** arranges just your selection and keeps it fixed. **Undo** reverses the last edit.
+4. Choose **Apply collage** to save the photos and positions for that display. **Cancel** discards the draft. To restart automatic changes, choose **Edit collage…** → **Do it for me** → **Apply collage**.
+
+| Choose and position photos | Automatic slideshow |
+| --- | --- |
+| [![Collage editor with selected photos and spacing controls](docs/collage.png)](docs/collage.png) | [![Automatic collage with interval, pause and next batch controls](docs/automatic.png)](docs/automatic.png) |
+
+In automatic mode, set **Change every** or click **Next batch**. WallRelay prepares the next collage in the background. **Card shuffle** gathers the current photos into a stack and deals the next group onto the same screen. With only five photos, the same photos move to different positions. Fixed layouts ignore slideshow timers and skip commands. WallRelay writes a separate PNG for each rendered collage and leaves your source files intact.
+
+### Choose image fit and transitions
+
+**Image fit** offers Fill, Fit, Stretch and Center. Fill crops the edges to preserve proportions. Fit keeps the whole photo visible. Windows also offers Tile and Span and shares the fit setting across displays. On macOS, choose it for each screen. Changing photos preserves your choice.
+
+Use **Transition** and **Duration** to choose from 46 options, including Instant, Random, Card shuffle, fades, wipes, blinds, mosaics and ripples. Durations range from 0.3 to 5 seconds. Click **Preview** or **Replay** to see the effect without changing your wallpaper. Each display remembers separate choices for collages and regular wallpapers.
+
+Desktop animations respect system motion settings. When the desktop cannot show the animation layer, including Windows Span mode, the system handles the wallpaper change directly.
 
 ### Choose a display and mode
 
@@ -117,9 +138,9 @@ In Arrange, the blue outline shows where the screen will land. Choose **Done** t
 
 On supported Windows displays, use the **Desktop** menu to mirror a source screen and share its wallpaper. Choose **Extend desktop** to resume independent playback. Use Windows Display Settings for scaling and macOS System Settings for rotation and mirroring.
 
-### Preview a layout
+### Apply a layout
 
-Click **Preview changes** and check that you can see each screen and move the pointer between them.
+Click **Apply changes** and check that you can see each screen and move the pointer between them.
 
 > Select **Keep changes** within **15 seconds** to save the layout. Choose **Revert** or let the countdown expire to return to the previous layout.
 
@@ -151,7 +172,7 @@ On Windows, hiding the taskbar button sends the window to the tray when minimize
 
 | Symptom | What to check |
 | --- | --- |
-| **Preview changes** is dimmed | Selecting a monitor alone leaves the layout unchanged. Make an edit, snap any disconnected screens to a free edge and choose **Done** in Arrange. |
+| **Apply changes** is dimmed | Selecting a monitor alone leaves the layout unchanged. Make an edit, snap any disconnected screens to a free edge and choose **Done** in Arrange. |
 | A folder looks empty | Check the screen orientation and file access. JPEG, PNG, HEIC, HEIF, TIFF, BMP and WebP support depends on the operating system and installed codecs. |
 | A slideshow stops after closing the window | Enable **Close to system tray** on Windows or **Keep running in menu bar** on macOS. |
 | The window renders incorrectly | Enable **Use software rendering after restart** in Settings. If the window cannot open, quit WallRelay and run the executable with `--software` as shown below. |

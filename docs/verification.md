@@ -15,14 +15,16 @@ The isolated x64 install test used a temporary folder and a separate installer I
 
 ## Reproduce the automated checks
 
-Run `python scripts/regression.py` in a graphical session. The runner builds with the locked dependencies and writes logs, a summary and JSON metrics under `target/regression`. UI snapshots go to `target/ui-test`. The rotation build passed 20 automated Rust tests. The Windows driver validation test runs separately.
+Run `python scripts/regression.py` in a graphical session. The runner builds with the locked dependencies and writes logs, a summary and JSON metrics under `target/regression`. UI snapshots go to `target/ui-test`. The collage build passed 28 automated Rust tests. The two checks that need an interactive Windows desktop run separately.
+
+Run `cargo test --release --locked check_wallpaper_host -- --ignored --nocapture` to check the desktop animation layer. On Windows 11, the test created a small off-screen layer behind the icon view, exercised the card, fade and polygon drawing paths, then destroyed it. This checks the window lifecycle. Visible transitions on a live desktop still need a user check.
 
 To test the driver without applying a layout, run `cargo test --release --locked validate_attached_rotations_without_applying -- --ignored --nocapture` in an interactive Windows session with extended screens. This uses [SetDisplayConfig with SDC_VALIDATE](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setdisplayconfig) and compares the live layout before and after. All 16 combinations of four angles and four attached displays passed on this host. Physical rotation, persistence after sign-out and rollback on real hardware still need a live test.
 
 | Renderer | First preview | Longest interval on a 300 ms timer | Peak working set |
 | --- | ---: | ---: | ---: |
-| Software | 363 ms | 300 ms | 72.1 MiB |
-| FemtoVG | 585 ms | 378 ms | 170.2 MiB |
+| Software | 342 ms | 324 ms | 91.1 MiB |
+| FemtoVG | 473 ms | 352 ms | 186.4 MiB |
 
 These single-run measurements include startup and loading generated photos. They describe this host only. Twelve 8K JPEGs supplied the image workload. A separate color pattern checked that the renderer cropped both sides of a 16∶9 image in a 16∶10 frame without stretching it.
 
@@ -30,10 +32,12 @@ These single-run measurements include startup and loading generated photos. They
 | --- | --- |
 | Discovery and recovery (#1–4) | Real enumeration found a 3840 × 2400 laptop panel and three 3840 × 2160 external monitors. Simulations rejected duplicate identities, restored rejected previews and rolled back an expired preview. |
 | Modes and layouts (#5–10) | Simulated checks distinguished HiDPI variants, detected substituted refresh rates, invalid spacing and missing modes, preserved an independent third screen during mirror preview and rejected an incompatible mirror. |
-| Rotation | On the Dell U2725QE, Windows reported a 3840 × 2160 source and a 2160 × 3840 desktop at 90°. The test checked both dimensions, the rotation and the original fractional refresh timing. In the simulated desktop, choosing 90° produced a portrait tile and a 2160 × 3840 draft. Clicking Preview changes started the countdown. Clicking Keep changes retained the portrait layout. See `rotation.png` and `rotation-confirm.png`. |
+| Rotation | On the Dell U2725QE, Windows reported a 3840 × 2160 source and a 2160 × 3840 desktop at 90°. The test checked both dimensions, the rotation and the original fractional refresh timing. In the simulated desktop, choosing 90° produced a portrait tile and a 2160 × 3840 draft. Clicking Apply changes started the countdown. Clicking Keep changes retained the portrait layout. See `rotation.png` and `rotation-confirm.png`. |
 | Arrangement (#8) | The four-display test selected display 2, clicked Arrange and checked the selection against the map. Dragging the 3840 × 2160 screen 890 pixels into a 3840 × 2400 laptop snapped it to the laptop’s right edge. Occupied sides and invalid nudges were disabled. Undo, row layout, Cancel, Done and Revert preserved the expected positions. Compare `stacked.png` and `arrange.png` in the snapshot folder. |
 | Window behavior (#15) | On both renderers, the Windows title bar allowed minimizing and resizing. The maximize command and title bar double-click left the window at normal size on launch, after tray restore and inside Arrange. The packaged x64 app also stayed windowed when launched with `SLINT_FULLSCREEN=1`. |
 | Playback and profiles (#11–16) | Simulations exercised orientation filtering, previous and next, pause, close and reopen, shortcut assignment, profile persistence, Work → Gaming → Work, loss of a saved photo during confirmation and reconnect after device reordering. |
+| Image fit and transitions | Both renderers opened Image fit and selected Fit in the simulated window. Automated tests checked the clipping and alpha curves at portrait and landscape ratios and both endpoints of the card animation. The transition preview is captured in `transition.png`. |
+| Collages | From a folder of generated portrait and landscape photos, the simulated app composed 5–9 tiles, prepared and switched batches, then dragged and resized one tile. A fixed layout resisted both Next and the global skip action. Saved profiles reserve their rendered images. See `collage.png`, `automatic.png` and `manual.png`. |
 | Desktop commands (#24) | The packaged x64 app served 11 simultaneous discovery requests and rejected a detached target. The session marker disappeared on exit. Simulations covered malformed data, version errors and expiry after a client left a preview. |
 | Hardware investigations (#17–18) | Windows reported HDR available on two displays and unsupported on two. The brightness query is opt-in and was not exercised on hardware. Neither control writes a hardware setting. |
 
@@ -42,6 +46,6 @@ These single-run measurements include startup and loading generated photos. They
 1. Record the OS build, CPU architecture, GPU, driver, connector, dock, screen IDs, modes, scaling, arrangement and existing wallpaper choices. Use a test account. Save the starting setup and confirm the OS display settings are accessible.
 2. Install the package, check the optional shortcuts and open at login. Verify a second launch reopens the running instance. Exercise minimize, close, restore and Quit. Sign out and back in to verify the selected startup behavior.
 3. Identify each monitor and compare its number with the map. Test a supported temporary mode with no confirmation. After 15 seconds, compare every position, rate and orientation to the baseline. Repeat with Keep and Revert. Test a mirror pair beside a third independent screen where supported.
-4. Assign different photos and slideshows. Inspect fill on a physical 8K display if available. Rotate, extend, sleep, wake and reconnect. Check that a partial dock never restores the full setup and that the correct full setup prompts once.
+4. Assign different photos and slideshows. Apply an automatic collage on one monitor and a fixed layout on another. Watch two batch changes, verify the desktop icons stay interactive and check that the fixed photos do not move after a restart. Test motion disabled, Span, and changing the fit. Inspect fill on a physical 8K display if available. Rotate, extend, sleep, wake and reconnect. Check that a partial dock never restores the full setup and that the correct full setup prompts once.
 5. Verify global shortcut registration and conflict handling from another application. Repeat the [command examples](desktop-commands.md) with the optional client once available.
 6. Restore the original display, wallpaper, shortcut and login settings. Record unsupported combinations and any manual recovery required. Keep the related issue open until the expected behavior has been observed on its target hardware.
