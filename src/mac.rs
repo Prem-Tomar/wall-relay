@@ -1,0 +1,107 @@
+//! AppKit and ImageIO bindings. Only the image readers may run off the main thread.
+use crate::library::Display;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+
+unsafe extern "C" {
+    fn wr_free(ptr: *mut c_void);
+    fn wr_displays() -> *mut c_char;
+    fn wr_pick(folders: bool) -> *mut c_char;
+    fn wr_dimensions(file: *const c_char, w: *mut u32, h: *mut u32) -> bool;
+    fn wr_thumb(file: *const c_char, limit: u32, w: *mut u32, h: *mut u32) -> *mut u8;
+    fn wr_set(key: *const c_char, file: *const c_char) -> *mut c_char;
+    fn wr_login_enabled() -> bool;
+    fn wr_login(enable: bool) -> *mut c_char;
+    fn wr_watch(paths: *const c_char);
+    fn wr_gpu() -> bool;
+    fn wr_reopen();
+    fn wr_activate();
+    fn wr_install(test: bool);
+    fn wr_update_menu(paused: bool, enabled: bool);
+    fn wr_dark() -> bool;
+    fn arc4random_uniform(limit: u32) -> u32;
+}
+
+fn take(ptr: *mut c_char) -> String {
+    assert!(!ptr.is_null());
+    // All strings returned by the bridge are owned copies allocated with strdup.
+    unsafe {
+        let value = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        wr_free(ptr.cast());
+        value
+    }
+}
+fn result(ptr: *mut c_char) -> Result<(), String> {
+    if ptr.is_null() {
+        Ok(())
+    } else {
+        Err(take(ptr))
+    }
+}
+pub fn displays() -> Result<Vec<Display>, String> {
+    let data = take(unsafe { wr_displays() });
+    serde_json::from_str(&data).map_err(|e| format!("Reading displays: {e}"))
+}
+pub fn pick(folders: bool) -> Vec<PathBuf> {
+    let data = take(unsafe { wr_pick(folders) });
+    serde_json::from_str(&data).unwrap_or_default()
+}
+pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
+    let file = CString::new(path.to_str()?).ok()?;
+    let (mut w, mut h) = (0, 0);
+    unsafe { wr_dimensions(file.as_ptr(), &mut w, &mut h) }.then_some((w, h))
+}
+pub struct Pixels {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+pub fn thumb(path: &Path) -> Option<Pixels> {
+    let file = CString::new(path.to_str()?).ok()?;
+    let (mut w, mut h) = (0, 0);
+    unsafe {
+        let data = wr_thumb(file.as_ptr(), 800, &mut w, &mut h);
+        if data.is_null() {
+            return None;
+        }
+        let rgba = std::slice::from_raw_parts(data, (w * h * 4) as usize).to_vec();
+        wr_free(data.cast());
+        Some(Pixels { w, h, rgba })
+    }
+}
+pub fn apply(key: &str, path: &Path) -> Result<(), String> {
+    let key = CString::new(key).unwrap();
+    let path = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    result(unsafe { wr_set(key.as_ptr(), path.as_ptr()) })
+}
+pub fn watch(paths: &[PathBuf]) {
+    let list = CString::new(serde_json::to_string(paths).unwrap()).unwrap();
+    unsafe { wr_watch(list.as_ptr()) }
+}
+pub fn login() -> bool {
+    unsafe { wr_login_enabled() }
+}
+pub fn set_login(active: bool) -> Result<(), String> {
+    result(unsafe { wr_login(active) })
+}
+pub fn gpu() -> bool {
+    unsafe { wr_gpu() }
+}
+pub fn reopen() {
+    unsafe { wr_reopen() }
+}
+pub fn activate() {
+    unsafe { wr_activate() }
+}
+pub fn install(test: bool) {
+    unsafe { wr_install(test) }
+}
+pub fn menu(paused: bool, enabled: bool) {
+    unsafe { wr_update_menu(paused, enabled) }
+}
+pub fn dark() -> bool {
+    unsafe { wr_dark() }
+}
+pub fn random(limit: usize) -> usize {
+    unsafe { arc4random_uniform(limit as u32) as usize }
+}
