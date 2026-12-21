@@ -110,6 +110,10 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
     let key = app.selected.clone();
     match step {
         0 => {
+            app.action("monitor", 1, vec![]);
+            if app.players[&app.selected].items.len() > 2 {
+                app.action("tile", 2, vec![]);
+            }
             app.action("monitor", 2, vec![]);
             app.action("tile", 1, vec![]);
             app.action("monitor", 0, vec![]);
