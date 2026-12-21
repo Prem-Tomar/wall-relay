@@ -1,7 +1,7 @@
 //! Windows shell integration. COM interfaces stay on their creating thread.
 mod imaging;
 mod monitors;
-pub use monitors::Transaction;
+pub use monitors::{Transaction, brightness};
 mod tray;
 pub use imaging::{dimensions, thumb};
 pub use tray::{Hotkey, hotkey, install, menu, reopen};

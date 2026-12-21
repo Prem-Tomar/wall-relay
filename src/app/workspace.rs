@@ -16,9 +16,21 @@ pub(super) struct Editor {
     labels: Option<platform::Labels>,
     pub chosen: String,
     delete: String,
+    #[cfg(windows)]
+    reading: Option<String>,
+    #[cfg(windows)]
+    read_timeout: Timer,
+    #[cfg(windows)]
+    read_generation: super::Generation,
 }
 impl Editor {
     pub(super) fn dismiss_labels(&mut self) {
+        #[cfg(windows)]
+        {
+            drop(self.read_generation.start());
+            self.read_timeout.stop();
+            self.reading = None;
+        }
         self.identify_timer.stop();
         self.labels = None;
     }
@@ -35,6 +47,55 @@ fn strings(values: impl IntoIterator<Item = String>) -> slint::ModelRc<SharedStr
 }
 
 impl App {
+    #[cfg(windows)]
+    fn read_brightness(&mut self) -> Result<(), String> {
+        let screen = self
+            .screens
+            .iter()
+            .find(|s| s.key == self.selected)
+            .ok_or("Display disconnected.")?;
+        if self.path.is_none() || screen.builtin || screen.caps.mirror.is_some() {
+            return Err("Choose an independent external monitor.".into());
+        }
+        if self.editor.reading.is_some() {
+            return Err("A monitor query is in progress.".into());
+        }
+        let (x, y) = (screen.x as i32, screen.y as i32);
+        self.editor.reading = Some(screen.key.clone());
+        let cancelled = self.editor.read_generation.start();
+        self.editor
+            .read_timeout
+            .start(TimerMode::SingleShot, Duration::from_secs(4), || {
+                with_app(|app| {
+                    drop(app.editor.read_generation.start());
+                    app.editor.reading = None;
+                    app.notice =
+                        "The monitor did not respond. Check its DDC/CI setting or dock.".into();
+                    app.render();
+                })
+            });
+        std::thread::spawn(move || {
+            let result = platform::brightness(x, y);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    if cancelled() {
+                        return;
+                    }
+                    app.editor.read_timeout.stop();
+                    if app.editor.reading.take().as_ref() == Some(&app.selected) {
+                        app.notice = match result {
+                            Ok((low, current, high)) => {
+                                format!("Brightness {current} · Range {low}–{high} · Read only")
+                            }
+                            Err(e) => e,
+                        };
+                    }
+                    app.render();
+                })
+            });
+        });
+        Ok(())
+    }
     pub(super) fn identify(&mut self) -> Result<(), String> {
         if self.path.is_none() {
             return Ok(());
@@ -130,6 +191,13 @@ impl App {
         );
         ui.set_turn_index((p.rotation / 90) as i32);
         ui.set_primary(p.x == 0 && p.y == 0 && p.mirror.is_none());
+        #[cfg(windows)]
+        ui.set_can_read_brightness(
+            self.path.is_some()
+                && !screen.builtin
+                && screen.caps.mirror.is_none()
+                && self.editor.reading.is_none(),
+        );
         ui.set_coordinates(format!("X  {}     Y  {}    ·    {}°", p.x, p.y, p.rotation).into());
         let scale = screen
             .caps
@@ -256,6 +324,7 @@ impl App {
                 | "mirror"
                 | "preview"
                 | "identify"
+                | "brightness"
                 | "load"
                 | "save-setup"
                 | "update-setup"
@@ -381,6 +450,8 @@ impl App {
             }
             "preview" => return self.begin_preview((!chosen.is_empty()).then_some(chosen)),
             "identify" => return self.identify(),
+            #[cfg(windows)]
+            "brightness" => return self.read_brightness(),
             _ => {
                 let (sizes, rates) = self.modes();
                 let draft = &mut self.editor.draft;

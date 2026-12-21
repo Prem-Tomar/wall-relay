@@ -373,3 +373,43 @@ impl Drop for Transaction {
         let _ = self.revert();
     }
 }
+
+// Called only on a worker after an explicit user request. A read does not
+// establish that the cable, dock or hardware is safe for brightness writes.
+pub fn brightness(x: i32, y: i32) -> std::result::Result<(u32, u32, u32), String> {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
+        let mut count = 0;
+        GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count).map_err(|e| e.to_string())?;
+        if count != 1 {
+            return Err("Cannot isolate one physical monitor.".into());
+        }
+        let mut physical = [PHYSICAL_MONITOR::default()];
+        GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical).map_err(|e| e.to_string())?;
+        let handle = physical[0].hPhysicalMonitor;
+        let (mut flags, mut temperatures) = (0, 0);
+        let (mut low, mut value, mut high) = (0, 0, 0);
+        let ok = GetMonitorCapabilities(handle, &mut flags, &mut temperatures) != 0
+            && flags & MC_CAPS_BRIGHTNESS != 0
+            && GetMonitorBrightness(handle, &mut low, &mut value, &mut high) != 0;
+        let _ = DestroyPhysicalMonitors(&physical);
+        if !ok || low >= high || !(low..=high).contains(&value) {
+            return Err(
+                "Brightness unavailable. Check the monitor’s DDC/CI setting and connection.".into(),
+            );
+        }
+        Ok((low, value, high))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hdr_is_not_inferred_from_wide_color() {
+        assert_eq!(hdr_status(1 | 2 | 64, 1), "HDR unsupported");
+        assert_eq!(hdr_status(16, 0), "HDR available");
+        assert_eq!(hdr_status(16 | 8, 0), "HDR restricted");
+        assert_eq!(hdr_status(16, 2), "HDR active");
+    }
+}
