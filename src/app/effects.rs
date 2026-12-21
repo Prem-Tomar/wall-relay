@@ -14,96 +14,39 @@ use std::{
     rc::Rc,
 };
 
-// The system still owns the original file while both images are staged.
-// Keep it pinned until the new frame has completely replaced it.
+// macOS keeps both files pinned until the new image replaces the old one.
 struct Staged {
     image: Rc<platform::Cover>,
     original: PathBuf,
     path: PathBuf,
 }
 
-// Explorer accepts SetWallpaper before it finishes painting. The path is
-// necessary confirmation, but it is not a presentation fence. Keep the final
-// frame opaque through the repaint, then blend into the native rendering.
+// Explorer paints asynchronously behind the opaque outgoing image.
+// A long fade can overlap this work. A wipe reveals a fully transparent
+// area immediately, so let Windows paint first. Never block the UI thread.
 #[cfg(windows)]
-struct Handoff {
-    path: PathBuf,
-    check_at: Instant,
-    deadline: Instant,
-    release: Option<Instant>,
-}
-
-#[cfg(windows)]
-impl Handoff {
-    fn new(path: PathBuf, now: Instant) -> Self {
-        Self {
-            path,
-            check_at: now + Duration::from_millis(1500),
-            deadline: now + Duration::from_secs(5),
-            release: None,
-        }
-    }
-
-    fn progress(&mut self, now: Instant, selected: impl FnOnce(&Path) -> bool) -> f32 {
-        if self.release.is_none() && now >= self.check_at {
-            if now >= self.deadline || selected(&self.path) {
-                self.release = Some(now + Duration::from_millis(300));
-            } else {
-                self.check_at = now + Duration::from_millis(150);
-            }
-        }
-        self.release.map_or(0., |at| {
-            ease(now.saturating_duration_since(at).as_secs_f32() / 0.2)
-        })
-    }
-}
-
-struct Settling {
-    image: Rc<platform::Cover>,
-    #[cfg(windows)]
-    handoff: Handoff,
-    #[cfg(target_os = "macos")]
-    until: Instant,
-}
-
-impl Settling {
-    #[cfg(windows)]
-    fn keep(&mut self, key: &str, now: Instant) -> bool {
-        if !self.image.ready() {
-            return false;
-        }
-        let t = self
-            .handoff
-            .progress(now, |path| platform::wallpaper_selected(key, path));
-        if t > 0. {
-            self.image.reveal(&Transition::Crossfade.frame(t, 1.));
-        }
-        t < 1.
-    }
-
-    #[cfg(target_os = "macos")]
-    fn keep(&mut self, _key: &str, now: Instant) -> bool {
-        now < self.until
-    }
-
-    fn reuse(&self) -> Rc<platform::Cover> {
-        // A second Next during the handoff needs an opaque starting frame.
-        #[cfg(windows)]
-        self.image.reveal(&Transition::Crossfade.frame(0., 1.));
-        self.image.clone()
-    }
+fn paint_lead(style: Transition, duration: Duration) -> Duration {
+    let overlap = match style {
+        Transition::Crossfade
+        | Transition::FadeSlow
+        | Transition::FadeQuick
+        | Transition::Cards => duration / 2,
+        _ => Duration::ZERO,
+    };
+    Duration::from_millis(1200).saturating_sub(overlap)
 }
 
 #[derive(Default)]
 pub(super) struct Effects {
     active: HashMap<String, Effect>,
-    settling: HashMap<String, Settling>,
+    settling: HashMap<String, (Rc<platform::Cover>, Instant)>,
     timer: Timer,
 }
 
 pub(super) struct Effect {
     start: Instant,
     duration: Duration,
+    lead: Duration,
     style: Transition,
     cover: Option<Rc<platform::Cover>>,
     staged: Option<Staged>,
@@ -152,19 +95,6 @@ impl Effect {
         if cover.is_none() && previous.size().width == 0 {
             return None;
         }
-        let staged = if let Some(upper) = &cover
-            && !crate::video::is_video(path)
-        {
-            // If staging fails, fall back to one normal wallpaper change.
-            // Never bring back the old image after the system has switched.
-            Some(Staged {
-                image: Rc::new(upper.stage(screen, path)?),
-                original: screen.desktop.clone(),
-                path: path.to_owned(),
-            })
-        } else {
-            None
-        };
         let style = style.resolve();
         let aspect = screen.width as f32 / screen.height as f32;
         let old = profile.collage.as_ref().filter(|_| profile.collage_enabled);
@@ -176,9 +106,34 @@ impl Effect {
         } else {
             None
         };
+        let duration = Duration::from_millis(duration.clamp(300, 5000) as u64);
+        let (staged, lead) = if let Some(upper) = &cover
+            && !crate::video::is_video(path)
+        {
+            // Present the outgoing image before Playback::apply changes
+            // the Windows desktop. Reveal Explorer's actual rendering so
+            // there's no second image or wallpaper write after the fade.
+            #[cfg(windows)]
+            {
+                upper.present();
+                (None, paint_lead(style, duration))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let staged = Staged {
+                    image: Rc::new(upper.stage(screen, path)?),
+                    original: screen.desktop.clone(),
+                    path: path.to_owned(),
+                };
+                (Some(staged), Duration::ZERO)
+            }
+        } else {
+            (None, Duration::ZERO)
+        };
         Some(Self {
             start: Instant::now(),
-            duration: Duration::from_millis(duration.clamp(300, 5000) as u64),
+            duration,
+            lead,
             style,
             aspect,
             deck,
@@ -200,7 +155,7 @@ impl Effects {
             .get(key)
             .and_then(|e| e.staged.as_ref())
             .map(|s| s.image.clone())
-            .or_else(|| self.settling.get(key).map(Settling::reuse))
+            .or_else(|| self.settling.get(key).map(|(image, _)| image.clone()))
     }
 
     pub(super) fn original(&self, key: &str) -> Option<&PathBuf> {
@@ -220,7 +175,7 @@ impl Effects {
             if let Some(cover) = &effect.cover {
                 cover.present();
             }
-            effect.start = Instant::now();
+            effect.start = Instant::now() + effect.lead;
             self.active.insert(key.to_owned(), effect);
             if !self.timer.running() {
                 self.timer
@@ -261,21 +216,14 @@ impl Effects {
             return Ok(());
         };
         if let Some(staged) = effect.staged {
-            // The outgoing layer must be gone before Explorer can reorder
-            // the desktop. Keep the finished image up while it repaints.
+            // macOS defers the native write until its staged image is visible.
             drop(effect.cover);
             staged.image.present();
             platform::apply(key, &staged.path)?;
             staged.image.present();
             self.settling.insert(
                 key.to_owned(),
-                Settling {
-                    image: staged.image,
-                    #[cfg(windows)]
-                    handoff: Handoff::new(staged.path, Instant::now()),
-                    #[cfg(target_os = "macos")]
-                    until: Instant::now() + Duration::from_millis(450),
-                },
+                (staged.image, Instant::now() + Duration::from_millis(450)),
             );
         }
         Ok(())
@@ -291,10 +239,18 @@ impl Effects {
 
     fn tick(&mut self, screens: &[Display], ui: Option<&crate::WallRelay>) -> Result<(), String> {
         let now = Instant::now();
-        self.settling.retain(|key, layer| layer.keep(key, now));
+        self.settling.retain(|_, (_, until)| now < *until);
         let mut finished = vec![];
         let tiles = ui.map(|ui| ui.get_monitors());
         for (key, effect) in &mut self.active {
+            if now < effect.start {
+                // Explorer can reorder desktop children during its repaint.
+                #[cfg(windows)]
+                if let Some(cover) = &effect.cover {
+                    cover.ready();
+                }
+                continue;
+            }
             let t = now.duration_since(effect.start).as_secs_f32() / effect.duration.as_secs_f32();
             if t >= 1. {
                 finished.push(key.clone());
@@ -457,37 +413,29 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     #[test]
-    fn handoff_waits_for_the_repaint_and_late_selection() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut hold = Handoff::new("next.png".into(), start);
-        for ms in [0, 450, 850, 1400] {
-            assert_eq!(
-                hold.progress(at(ms), |_| panic!("too early to release")),
-                0.
-            );
+    fn long_fade_overlaps_the_native_repaint() {
+        let duration = Duration::from_secs(3);
+        for style in [
+            Transition::Crossfade,
+            Transition::FadeSlow,
+            Transition::FadeQuick,
+            Transition::Cards,
+        ] {
+            assert_eq!(paint_lead(style, duration), Duration::ZERO);
         }
-        assert_eq!(hold.progress(at(1500), |_| false), 0.);
-        assert_eq!(
-            hold.progress(at(1600), |_| panic!("polling too quickly")),
-            0.
-        );
-        assert_eq!(
-            hold.progress(at(2000), |path| path == Path::new("next.png")),
-            0.
-        );
-        assert_eq!(hold.progress(at(2299), |_| false), 0.);
-        assert_eq!(hold.progress(at(2400), |_| false), 0.5);
-        assert_eq!(hold.progress(at(2500), |_| false), 1.);
     }
 
     #[cfg(windows)]
     #[test]
-    fn handoff_is_bounded_if_the_shell_never_confirms() {
-        let start = Instant::now();
-        let mut hold = Handoff::new("missing.png".into(), start);
-        assert_eq!(hold.progress(start + Duration::from_secs(5), |_| false), 0.);
-        assert_eq!(hold.progress(start + Duration::from_secs(6), |_| false), 1.);
+    fn brief_fades_and_geometric_reveals_allow_time_to_paint() {
+        let short = Duration::from_millis(300);
+        let wipe = paint_lead(Transition::WipeLeft, short);
+        assert!(wipe > short);
+        assert_eq!(paint_lead(Transition::Crossfade, short) + short / 2, wipe);
+        assert_eq!(
+            paint_lead(Transition::WipeLeft, Duration::from_secs(5)),
+            wipe
+        );
     }
 
     #[test]

@@ -157,6 +157,7 @@ pub fn set_fit(_: &str, fit: crate::library::Fit) -> std::result::Result<(), Str
     set().map_err(|e| format!("Could not set image fit: {e}"))
 }
 
+#[cfg(test)]
 pub(crate) fn wallpaper_selected(key: &str, expected: &Path) -> bool {
     let Ok(desktop) = desktop() else { return false };
     unsafe {

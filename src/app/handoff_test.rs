@@ -1,20 +1,18 @@
 //! Explicitly opt in to a real wallpaper change on one named monitor.
-//! A separate thread samples a single exposed test color even while
-//! IDesktopWallpaper is blocking the application thread.
+//! Sample both a flat color and fine edges while IDesktopWallpaper blocks
+//! the application thread. A solid color alone hides resampling changes.
 use super::*;
 use std::{fs, thread};
 use windows::Win32::{
     Foundation::POINT,
-    Graphics::{
-        Dwm::DwmFlush,
-        Gdi::{GetDC, GetPixel, ReleaseDC},
-    },
+    Graphics::{Dwm::DwmFlush, Gdi::*},
     UI::{HiDpi::*, WindowsAndMessaging::*},
 };
 
 const BEFORE: [u8; 3] = [40, 74, 178];
 const AFTER: [u8; 3] = [48, 152, 82];
-
+const WIDTH: usize = 64;
+type Strip = [[u8; 3]; WIDTH];
 struct Restore {
     key: String,
     original: PathBuf,
@@ -59,13 +57,106 @@ impl Drop for Restore {
 fn exposed(pt: POINT) -> bool {
     unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) == GetShellWindow() }
 }
-fn color(pt: POINT) -> [u8; 3] {
+// Inspect one row on the desktop only. Keep no screenshots or pixel logs.
+fn strip(origin: POINT) -> Option<Strip> {
+    if !(0..WIDTH).all(|dx| {
+        exposed(POINT {
+            x: origin.x + dx as i32,
+            y: origin.y,
+        })
+    }) {
+        return None;
+    }
     unsafe {
         let dc = GetDC(None);
-        let [r, g, b, _] = GetPixel(dc, pt.x, pt.y).0.to_le_bytes();
+        let scratch = CreateCompatibleDC(Some(dc));
+        let w = WIDTH as i32;
+        let bitmap = CreateCompatibleBitmap(dc, w, 1);
+        let old = SelectObject(scratch, bitmap.into());
+        let copied = BitBlt(
+            scratch,
+            0,
+            0,
+            w,
+            1,
+            Some(dc),
+            origin.x,
+            origin.y,
+            SRCCOPY | CAPTUREBLT,
+        )
+        .is_ok();
+        SelectObject(scratch, old);
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: 1,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = [[0u8; 4]; WIDTH];
+        let ok = copied
+            && GetDIBits(
+                dc,
+                bitmap,
+                0,
+                1,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            ) == 1;
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(scratch);
         let _ = ReleaseDC(None, dc);
-        [r, g, b]
+        ok.then(|| pixels.map(|[b, g, r, _]| [r, g, b]))
     }
+}
+
+// Pick a detailed area from the wallpaper file before sampling the desktop.
+fn photo_points(screen: &Display) -> Vec<POINT> {
+    let image = platform::scaled(&screen.desktop, screen.width.max(screen.height)).unwrap();
+    println!(
+        "Source resolution {:?}",
+        platform::dimensions(&screen.desktop).unwrap()
+    );
+    let mut candidates = Vec::new();
+    for (y, row) in image
+        .rgba
+        .chunks_exact(image.w as usize * 4)
+        .enumerate()
+        .step_by(8)
+    {
+        for (i, band) in row.chunks_exact(WIDTH * 4).enumerate() {
+            let contrast: u32 = band
+                .chunks_exact(4)
+                .map(|p| p[1])
+                .zip(band.chunks_exact(4).skip(1).map(|p| p[1]))
+                .map(|(a, b)| u32::from(a.abs_diff(b)))
+                .sum();
+            let x = (i * WIDTH) as u32 * screen.width / image.w;
+            if x + WIDTH as u32 <= screen.width {
+                candidates.push((
+                    contrast,
+                    POINT {
+                        x: screen.x as i32 + x as i32,
+                        y: screen.y as i32 + (y as u32 * screen.height / image.h) as i32,
+                    },
+                ));
+            }
+        }
+    }
+    candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
+    candidates.into_iter().map(|c| c.1).collect()
+}
+fn difference(a: Strip, b: Strip) -> u8 {
+    a.into_iter()
+        .zip(b)
+        .map(|(a, b)| error(a, b))
+        .max()
+        .unwrap()
 }
 fn error(rgb: [u8; 3], expected: [u8; 3]) -> u8 {
     rgb.into_iter()
@@ -101,49 +192,68 @@ fn live_wallpaper_handoff() {
         files: [dir.join("before.png"), dir.join("after.png")],
         restored: false,
     };
+    let current = std::env::var_os("WALLRELAY_HANDOFF_CURRENT").is_some();
     for (path, [r, g, b]) in restore.files.iter().zip([BEFORE, AFTER]) {
-        let mut image = tiny_skia::Pixmap::new(screen.width, screen.height).unwrap();
+        if current && path == &restore.files[1] {
+            continue;
+        }
+        let scale = if path == &restore.files[1] { 2 } else { 1 };
+        let mut image =
+            tiny_skia::Pixmap::new(screen.width * scale, screen.height * scale).unwrap();
         image.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+        if scale == 2 {
+            for row in image.data_mut().chunks_exact_mut(screen.width as usize * 8) {
+                for block in row.chunks_exact_mut(128 * 4) {
+                    for x in [64, 65, 66, 69, 70, 71, 72] {
+                        block[x * 4..x * 4 + 4].copy_from_slice(&[224, 245, 230, 255]);
+                    }
+                }
+            }
+        }
         image.save_png(path).unwrap();
     }
-    let points = (1..=12)
-        .flat_map(|x| (1..=12).map(move |y| (x, y)))
-        .map(|(x, y)| POINT {
-            x: screen.x as i32 + screen.width as i32 * x / 13,
-            y: screen.y as i32 + screen.height as i32 * y / 13,
-        })
-        .filter(|p| exposed(*p))
-        .collect::<Vec<_>>();
+    let points = if current {
+        photo_points(&screen)
+    } else {
+        (1..=12)
+            .flat_map(|x| (1..=12).map(move |y| (x, y)))
+            .map(|(x, y)| POINT {
+                x: screen.x as i32 + (screen.width as i32 * x / 13 / 64) * 64,
+                y: screen.y as i32 + screen.height as i32 * y / 13,
+            })
+            .filter(|p| p.x + WIDTH as i32 <= screen.x as i32 + screen.width as i32)
+            .collect()
+    };
+    let [before, after] = &restore.files;
+    let after = if current { &restore.original } else { after };
     assert!(
-        !points.is_empty(),
+        points.iter().any(|&p| exposed(p)),
         "Expose part of the selected desktop first"
     );
-    let [before, after] = &restore.files;
+    assert!(platform::wallpaper_selected(&screen.key, &restore.original));
     println!("Testing {name}, {} x {}", screen.width, screen.height);
     platform::apply(&screen.key, before).unwrap();
     screen.desktop = before.clone();
     thread::sleep(Duration::from_millis(1600));
     let point = points
         .into_iter()
-        .find(|p| exposed(*p) && error(color(*p), BEFORE) < 12)
+        .find(|&p| strip(p).is_some_and(|s| difference(s, [BEFORE; WIDTH]) < 12))
         .expect("No exposed test color");
-    let profile = Profile {
-        transition_ms: 1000,
+    let mut profile = Profile {
+        transition_ms: 3000,
         ..Default::default()
     };
-    let mut effect =
+    let effect =
         Effect::prepare(&screen, after, &profile, true, Image::default(), None, None).unwrap();
-    assert!(effect.staged());
-    effect.cover.as_ref().unwrap().present();
+    assert!(!effect.staged() && effect.outgoing().is_some());
+    assert!(platform::wallpaper_selected(&screen.key, before));
     assert!(
-        error(color(point), BEFORE) < 12,
+        difference(strip(point).unwrap(), [BEFORE; WIDTH]) < 12,
         "New image flashed during staging"
     );
     let mut effects = Effects::default();
-    effect.start = Instant::now();
-    let start = effect.start;
-    let limit = Duration::from_millis(4100);
-    effects.active.insert(screen.key.clone(), effect);
+    let start = Instant::now();
+    let limit = Duration::from_secs(7);
     let observer = thread::spawn(move || {
         unsafe {
             let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -153,24 +263,28 @@ fn live_wallpaper_handoff() {
             unsafe {
                 let _ = DwmFlush();
             }
-            if exposed(point) {
-                samples.push((start.elapsed().as_millis(), error(color(point), AFTER)));
+            if let Some(pixels) = strip(point) {
+                samples.push((start.elapsed().as_millis(), pixels));
             }
             thread::sleep(Duration::from_millis(2));
         }
         samples
     });
-    while !effects.active.is_empty() || !effects.settling.is_empty() {
-        let pending = !effects.active.is_empty();
+    let mut player = crate::playback::Playback::default();
+    player
+        .apply(&screen, &mut profile, after, true, !effect.staged())
+        .unwrap();
+    effects.start(&screen.key, Some(effect));
+    let animation = effects.active[&screen.key]
+        .start
+        .duration_since(start)
+        .as_millis();
+    println!("Requested the native wallpaper before the fade at {animation} ms");
+    while !effects.active.is_empty() {
         effects.tick(std::slice::from_ref(&screen), None).unwrap();
-        if pending && effects.active.is_empty() {
-            println!(
-                "System switch returned at {} ms",
-                start.elapsed().as_millis()
-            );
-        }
         thread::sleep(Duration::from_millis(12));
     }
+    assert!(effects.settling.is_empty(), "Unexpected second transition");
     println!(
         "Released temporary layer at {} ms",
         start.elapsed().as_millis()
@@ -185,24 +299,51 @@ fn live_wallpaper_handoff() {
         samples.iter().any(|(ms, _)| *ms > released + 500),
         "Need samples after the layer is gone"
     );
+    let reference = samples.last().unwrap().1;
+    if !current {
+        assert!(error(reference[0], AFTER) < 12);
+        assert!(
+            reference.iter().any(|&p| error(p, AFTER) > 90),
+            "Test edges missing"
+        );
+    }
+    assert!(difference(reference, [BEFORE; WIDTH]) > 40);
     let mut last = 0;
-    let mut prev = 0;
-    for &(ms, err) in &samples {
-        if ms - last >= 250 || err.abs_diff(prev) > 12 {
-            println!("{ms} ms: distance from final color {err}");
+    let mut previous = u8::MAX;
+    let mut intermediate = 0;
+    let initial = difference(reference, [BEFORE; WIDTH]);
+    let mut final_frames = Vec::new();
+    for (ms, pixels) in samples {
+        let delta = difference(pixels, reference);
+        if ms - last >= 250 {
+            println!("{ms} ms: distance from native desktop {delta}");
             last = ms;
-            prev = err;
+        }
+        if ms <= animation + 75 {
+            assert!(
+                difference(pixels, [BEFORE; WIDTH]) < 12,
+                "New image appeared before the fade"
+            );
+        }
+        assert!(
+            delta <= previous.saturating_add(6),
+            "Fade reversed at {ms} ms"
+        );
+        previous = delta;
+        if delta > initial / 4 && delta < initial - initial / 4 {
+            intermediate += 1;
+        }
+        if ms >= animation + u128::from(profile.transition_ms) + 50 {
+            final_frames.push(delta);
         }
     }
-    let final_frames = samples
-        .into_iter()
-        .filter(|(ms, _)| *ms >= 1050)
-        .collect::<Vec<_>>();
+    assert!(intermediate >= 5, "Missing intermediate fade frames");
     assert!(final_frames.len() > 50, "Too few exposed desktop samples");
-    let bad = final_frames.iter().filter(|(_, e)| *e > 15).count();
+    let bad = final_frames.iter().filter(|&&e| e > 6).count();
     println!(
-        "{bad} mismatches in {} post-transition samples",
-        final_frames.len()
+        "{bad} mismatches in {} post-transition samples, peak difference {}",
+        final_frames.len(),
+        final_frames.iter().max().unwrap()
     );
     assert_eq!(bad, 0, "Final desktop regressed after the fade");
 }

@@ -313,31 +313,6 @@ impl Cover {
         }
     }
 
-    // Insert the new bitmap directly below the current desktop layer. Creating
-    // it at HWND_TOP, even briefly, exposes it before the first fade frame.
-    pub fn stage(&self, screen: &Display, path: &Path) -> Option<Self> {
-        let fit = super::image_fit(&screen.key)?;
-        if fit == Fit::Span || !self.ready() {
-            return None;
-        }
-        let background = unsafe { desktop().ok()?.GetBackgroundColor().unwrap_or_default() };
-        let bitmap = render(path, fit, self.width, self.height, background)?;
-        let mut origin = POINT::default();
-        unsafe {
-            ClientToScreen(self.window, &mut origin).ok().ok()?;
-            ScreenToClient(self.parent, &mut origin).ok().ok()?;
-        }
-        Self::attach(
-            self.parent,
-            self.icons,
-            origin,
-            self.width,
-            self.height,
-            bitmap,
-            Some(self),
-        )
-    }
-
     pub fn video(
         screen: &Display,
         pixels: &imaging::Pixels,
