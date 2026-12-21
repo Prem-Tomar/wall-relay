@@ -1,4 +1,9 @@
-#define AppVersion GetFileVersion("..\dist\WallRelay.exe")
+#ifdef NativeArm64
+#define ExePath "..\dist\arm64\WallRelay.exe"
+#else
+#define ExePath "..\dist\WallRelay.exe"
+#endif
+#define AppVersion GetFileVersion(ExePath)
 [Setup]
 AppId=Prem-Tomar.WallRelay
 AppName=WallRelay
@@ -7,11 +12,17 @@ AppPublisher=Prem Tomar
 AppPublisherURL=https://github.com/Prem-Tomar/wall-relay
 DefaultDirName={localappdata}\Programs\WallRelay
 PrivilegesRequired=lowest
+#ifdef NativeArm64
+ArchitecturesAllowed=arm64
+MinVersion=10.0.22000
+OutputBaseFilename=WallRelay-Setup-arm64
+#else
 ArchitecturesAllowed=x64compatible
 MinVersion=10.0
+OutputBaseFilename=WallRelay-Setup
+#endif
 UninstallDisplayIcon={app}\WallRelay.exe
 OutputDir=..\dist
-OutputBaseFilename=WallRelay-Setup
 SetupIconFile=..\target\WallRelay.ico
 Compression=lzma2
 SolidCompression=yes
@@ -27,7 +38,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "startup"; Description: "Start WallRelay when I sign in"; GroupDescription: "Startup"; Flags: unchecked
 
 [Files]
-Source: "..\dist\WallRelay.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ExePath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
