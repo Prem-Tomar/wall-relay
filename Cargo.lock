@@ -4397,6 +4397,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slint",
+ "tiny-skia 0.12.0",
  "walkdir",
  "windows",
  "windows-registry",

@@ -59,10 +59,12 @@ impl Setup {
             if placement.mirror.is_some() {
                 continue;
             }
-            if p.slides && p.folders.iter().any(|f| !f.is_dir()) {
+            if !p.collage_enabled && p.slides && p.folders.iter().any(|f| !f.is_dir()) {
                 return Err("A saved slideshow folder is unavailable.".into());
             }
-            let file = if p.slides {
+            let file = if p.collage_enabled {
+                p.current.as_ref()
+            } else if p.slides {
                 p.current
                     .as_ref()
                     .filter(|f| p.folders.iter().any(|dir| f.starts_with(dir)))
@@ -627,6 +629,9 @@ impl App {
     }
 
     pub(super) fn begin_preview(&mut self, profile: Option<String>) -> Result<(), String> {
+        if self.collages.editing() {
+            return Err("Finish editing your collage first.".into());
+        }
         if self.editor.arrangement.is_some() {
             return Err("Finish arranging displays before starting a preview.".into());
         }

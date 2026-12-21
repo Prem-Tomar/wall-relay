@@ -77,7 +77,7 @@ char *wr_set(const char *key, const char *file) {
         for (NSScreen *screen in NSScreen.screens) {
             if (![identifier(screen) isEqualToString:@(key)]) continue;
             NSError *error = nil;
-            NSDictionary *options = @{
+            NSDictionary *options = [NSWorkspace.sharedWorkspace desktopImageOptionsForScreen:screen] ?: @{
                 NSWorkspaceDesktopImageScalingKey:@(NSImageScaleProportionallyUpOrDown),
                 NSWorkspaceDesktopImageAllowClippingKey:@YES
             };
@@ -89,13 +89,145 @@ char *wr_set(const char *key, const char *file) {
     }
 }
 
-char *wr_pick(bool folders) {
+static NSScreen *wallScreen(const char *key) {
+    for (NSScreen *screen in NSScreen.screens)
+        if ([identifier(screen) isEqualToString:@(key)]) return screen;
+    return nil;
+}
+
+int wr_fit(const char *key) {
+    NSScreen *screen = wallScreen(key);
+    if (!screen) return -1;
+    NSDictionary *opts = [NSWorkspace.sharedWorkspace desktopImageOptionsForScreen:screen];
+    if (!opts) return 0;
+    switch ([opts[NSWorkspaceDesktopImageScalingKey] integerValue]) {
+        case NSImageScaleAxesIndependently: return 2;
+        case NSImageScaleNone: return 3;
+        default: return [opts[NSWorkspaceDesktopImageAllowClippingKey] boolValue] ? 0 : 1;
+    }
+}
+
+char *wr_change_fit(const char *key, int fit) {
+    NSScreen *screen = wallScreen(key);
+    if (!screen) return copyText(@"Display disconnected.");
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSURL *url = [workspace desktopImageURLForScreen:screen];
+    if (!url) return copyText(@"Choose an image first.");
+    NSMutableDictionary *opts = [[workspace desktopImageOptionsForScreen:screen] mutableCopy] ?: [NSMutableDictionary dictionary];
+    opts[NSWorkspaceDesktopImageScalingKey] = @(fit == 2 ? NSImageScaleAxesIndependently :
+        fit == 3 ? NSImageScaleNone : NSImageScaleProportionallyUpOrDown);
+    opts[NSWorkspaceDesktopImageAllowClippingKey] = @(fit == 0);
+    NSError *error = nil;
+    return [workspace setDesktopImageURL:url forScreen:screen options:opts error:&error] ?
+        NULL : copyText(error.localizedDescription);
+}
+
+bool wr_animations_enabled(void) {
+    return !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+}
+
+@interface WallpaperCover : NSView
+@property(nonatomic,strong) NSImage *photo;
+@property(nonatomic,strong) NSBezierPath *clip;
+@property(nonatomic,strong) NSColor *fillColor;
+@property(nonatomic) int fit;
+@end
+
+@implementation WallpaperCover
+- (void)drawRect:(NSRect)dirty {
+    NSRect bounds = self.bounds;
+    NSRectFillUsingOperation(bounds, NSCompositingOperationClear);
+    [self.clip addClip];
+    [self.fillColor setFill];
+    NSRectFill(bounds);
+    NSSize size = self.photo.size;
+    if (size.width <= 0 || size.height <= 0) return;
+    CGFloat sx = bounds.size.width / size.width, sy = bounds.size.height / size.height;
+    CGFloat scale = self.fit == 0 ? MAX(sx,sy) : self.fit == 1 ? MIN(sx,sy) : 1;
+    if (self.fit != 2) {
+        size.width *= scale;
+        size.height *= scale;
+        bounds = NSMakeRect(NSMidX(bounds)-size.width/2, NSMidY(bounds)-size.height/2, size.width, size.height);
+    }
+    [self.photo drawInRect:bounds];
+}
+@end
+
+void *wr_cover(const char *key, const char *path) {
+    NSScreen *screen = wallScreen(key);
+    if (!screen) return NULL;
+    NSURL *url = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen];
+    if (![url.path isEqualToString:@(path)]) return NULL;
+    NSImage *photo = [[NSImage alloc] initWithContentsOfURL:url];
+    if (!photo.isValid) return NULL;
+    NSWindow *win = [[NSWindow alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless
+        backing:NSBackingStoreBuffered defer:NO];
+    win.releasedWhenClosed = NO;
+    win.level = CGWindowLevelForKey(kCGDesktopWindowLevelKey)+1;
+    win.ignoresMouseEvents = YES;
+    win.hasShadow = NO;
+    win.opaque = NO;
+    win.backgroundColor = NSColor.clearColor;
+    win.collectionBehavior = NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+    WallpaperCover *view = [[WallpaperCover alloc] initWithFrame:win.contentView.bounds];
+    view.photo = photo;
+    view.fit = wr_fit(key);
+    NSDictionary *opts = [NSWorkspace.sharedWorkspace desktopImageOptionsForScreen:screen];
+    view.fillColor = opts[NSWorkspaceDesktopImageFillColorKey] ?: NSColor.blackColor;
+    win.contentView = view;
+    [win orderFront:nil];
+    [win display];
+    return (__bridge_retained void *)win;
+}
+
+void wr_cover_frame(void *ptr, float alpha, const float *points, const int *counts, size_t len) {
+    NSWindow *win = (__bridge NSWindow *)ptr;
+    win.alphaValue = alpha;
+    WallpaperCover *view = (WallpaperCover *)win.contentView;
+    if (!len && !view.clip) return;
+    NSBezierPath *clip = len ? [NSBezierPath bezierPath] : nil;
+    clip.windingRule = NSWindingRuleEvenOdd;
+    for (size_t i=0; i<len; ++i) {
+        for (int j=0; j<counts[i]; ++j, points+=2) {
+            NSPoint p = NSMakePoint(points[0]*view.bounds.size.width,(1-points[1])*view.bounds.size.height);
+            if (j==0) [clip moveToPoint:p]; else [clip lineToPoint:p];
+        }
+        [clip closePath];
+    }
+    view.clip = clip;
+    [view display];
+}
+
+void wr_cards(void *ptr, const uint8_t *pixels, uint32_t w, uint32_t h) {
+    @autoreleasepool {
+        NSWindow *win = (__bridge NSWindow *)ptr;
+        WallpaperCover *view = (WallpaperCover *)win.contentView;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+            colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:4*w bitsPerPixel:32];
+        if (!rep.bitmapData) return;
+        memcpy(rep.bitmapData,pixels,(size_t)4*w*h);
+        NSImage *photo = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
+        [photo addRepresentation:rep];
+        view.photo = photo;
+        view.fit = 2;
+        [view display];
+    }
+}
+
+void wr_cover_drop(void *ptr) {
+    NSWindow *win = (__bridge_transfer NSWindow *)ptr;
+    [win orderOut:nil];
+    [win close];
+}
+
+char *wr_pick(bool folders, bool multiple) {
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
         panel.canChooseDirectories = folders;
         panel.canChooseFiles = !folders;
-        panel.allowsMultipleSelection = folders;
-        panel.prompt = folders ? @"Add folders" : @"Use image";
+        panel.allowsMultipleSelection = multiple;
+        panel.prompt = folders ? (multiple ? @"Add folders" : @"Use folder") : @"Use image";
         if (!folders) panel.allowedContentTypes = @[UTTypeJPEG, UTTypePNG, UTTypeHEIC,
             UTTypeTIFF, UTTypeBMP, UTTypeWebP, UTTypeHEIF];
         if ([panel runModal] != NSModalResponseOK) return json(@[]);

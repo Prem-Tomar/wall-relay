@@ -20,7 +20,7 @@ impl Previews {
         self.images.clear();
     }
 
-    fn get(&self, path: &Path) -> Image {
+    pub(super) fn get(&self, path: &Path) -> Image {
         self.images.get(path).cloned().unwrap_or_default()
     }
 
@@ -144,6 +144,8 @@ impl App {
         ui.set_arranging(self.editor.arrangement.is_some());
         let screens = &self.screens;
         let Some(screen) = screens.iter().find(|s| s.key == self.selected) else {
+            ui.set_editing_collage(false);
+            ui.set_collage_active(false);
             ui.set_monitors(Default::default());
             ui.set_tiles(Default::default());
             ui.set_folders(Default::default());
@@ -222,7 +224,7 @@ impl App {
                     .map(|i| &player.items[i].path)
                     .unwrap_or(&source.desktop);
                 wanted.push(path.clone());
-                Monitor {
+                let mut monitor = Monitor {
                     name: s.name.as_str().into(),
                     mirrored: mirror.is_some(),
                     row: rows[i],
@@ -234,7 +236,11 @@ impl App {
                     w: s.w,
                     h: s.h,
                     photo: self.previews.get(path),
-                }
+                    fit: self.fits.get(&source.key).copied().unwrap_or_default() as i32,
+                    ..Default::default()
+                };
+                self.effects.decorate(&source.key, &mut monitor);
+                monitor
             })
             .collect();
         ui.set_span_w(right - left);
@@ -252,6 +258,15 @@ impl App {
         );
         ui.set_portrait(screen.width < screen.height);
         let p = &self.config.displays[&self.selected];
+        ui.set_fit_index(self.fits.get(&self.selected).copied().unwrap_or_default() as i32);
+        let (style, ms) = p.timing(p.collage_enabled);
+        ui.set_transition_index(style as i32);
+        ui.set_duration_index(
+            super::Transition::DURATIONS
+                .iter()
+                .position(|&value| value == ms)
+                .unwrap_or(1) as i32,
+        );
         ui.set_slides(p.slides);
         ui.set_shuffled(p.shuffle);
         ui.set_paused(p.paused);
@@ -316,6 +331,7 @@ impl App {
             ui.set_filename(status.into());
             ui.set_details(format!("{} matching images", items.len()).into());
         }
+        self.show_collage(ui, &mut wanted);
         self.previews.request(wanted);
     }
 }

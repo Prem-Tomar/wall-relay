@@ -1,7 +1,9 @@
 mod arrangement;
+mod collages;
 mod commands;
 #[cfg(feature = "ui-test")]
 mod desktop_test;
+mod effects;
 pub(crate) mod shortcuts;
 mod view;
 mod workspace;
@@ -10,7 +12,7 @@ pub use desktop_test::verify;
 
 use crate::{
     WallRelay,
-    library::{self, Config, Display, Scan},
+    library::{self, Config, Display, Fit, Scan, Transition},
     platform,
     playback::Playback,
 };
@@ -75,6 +77,10 @@ struct App {
     pending_restore: Option<String>,
     ui: Option<WallRelay>,
     previews: view::Previews,
+    fits: HashMap<String, Fit>,
+    effects: effects::Effects,
+    collages: collages::Workspace,
+    sample: Timer,
     page: usize,
     folder_start: usize,
     login: bool,
@@ -126,6 +132,9 @@ impl App {
         };
         if self.ui.is_none() {
             let ui = WallRelay::new()?;
+            ui.set_transitions(view::model(
+                Transition::NAMES.iter().map(|s| (*s).into()).collect(),
+            ));
             // The backend can recreate its native window and enable maximize
             // when it applies the resize constraints. Check the current handle.
             let mut configured = None;
@@ -166,10 +175,14 @@ impl App {
                 })
             });
             ui.on_drag(|i, target| with_app(|app| app.drag(i, target)));
+            ui.on_edit_piece(|event, x, y, hx, hy| {
+                with_app(|a| a.collage_pointer(event, x, y, hx, hy))
+            });
             ui.on_action(|name, index| {
                 let paths = match name.as_str() {
-                    "add" => platform::pick(true),
-                    "choose" => platform::pick(false),
+                    "add" => platform::pick(true, true),
+                    "collage-folder" => platform::pick(true, false),
+                    "choose" => platform::pick(false, false),
                     _ => vec![],
                 };
                 with_app(|app| app.action(name.as_str(), index, paths));
@@ -248,6 +261,7 @@ impl App {
                 let _ = slint::quit_event_loop();
             }
             5 => {
+                self.collages = Default::default();
                 self.clock.stop();
                 self.editor.dismiss_labels();
                 drop(self.scan.start());
@@ -264,7 +278,10 @@ impl App {
                         with_app(|app| app.rescan(false))
                     })
             }
-            7 => self.render(),
+            7 => {
+                self.refresh_fit();
+                self.render();
+            }
             8 if self.config.quit_on_close => {
                 let _ = slint::quit_event_loop();
             }
@@ -275,6 +292,7 @@ impl App {
                     let _ = ui.hide();
                 }
                 self.ui.take();
+                self.sample.stop();
                 platform::background();
                 self.previews.clear();
             }
@@ -283,6 +301,7 @@ impl App {
     }
 
     fn enumerate(&mut self) {
+        self.collages = Default::default();
         self.cancel_arrangement();
         self.editor.dismiss_labels();
         let before = self.connected_keys();
@@ -319,6 +338,9 @@ impl App {
     }
 
     fn connect(&mut self) {
+        self.collages = Default::default();
+        self.effects = Default::default();
+        self.refresh_fit();
         self.cancel_arrangement();
         self.clock.stop();
         self.editor.chosen.clear();
@@ -364,6 +386,7 @@ impl App {
         if sources_changed && self.path.is_some() {
             let folders: BTreeSet<_> = jobs
                 .iter()
+                .filter(|(_, p)| !p.collage_enabled)
                 .flat_map(|(_, p)| p.folders.iter().cloned())
                 .collect();
             platform::watch(&folders.into_iter().collect::<Vec<_>>());
@@ -411,6 +434,15 @@ impl App {
     }
 
     fn apply(&mut self, key: &str, path: PathBuf, forward: bool) -> bool {
+        self.apply_with_layout(key, path, forward, None)
+    }
+    fn apply_with_layout(
+        &mut self,
+        key: &str,
+        path: PathBuf,
+        forward: bool,
+        next: Option<(&crate::collage::Collage, Option<crate::cards::Deck>)>,
+    ) -> bool {
         let Some(screen) = self.screens.iter_mut().find(|d| d.key == key) else {
             return false;
         };
@@ -419,9 +451,18 @@ impl App {
         }
         let profile = self.config.displays.get_mut(key).unwrap();
         let player = self.players.get_mut(key).unwrap();
+        let effect = effects::Effect::prepare(
+            screen,
+            &path,
+            profile,
+            self.path.is_some(),
+            self.previews.get(&screen.desktop),
+            next,
+        );
         match player.apply(screen, profile, &path, forward, self.path.is_none()) {
             Ok(()) => {
                 screen.desktop = path;
+                self.effects.start(key, effect);
                 true
             }
             Err(e) => {
@@ -432,6 +473,15 @@ impl App {
     }
 
     fn step(&mut self, key: &str, forward: bool) {
+        if self.selected == key && self.collages.editing() {
+            return;
+        }
+        if self.config.displays[key].collage_enabled {
+            if self.config.displays[key].automatic() {
+                self.advance_collage(key);
+            }
+            return;
+        }
         let player = self.players.get_mut(key).unwrap();
         if let Some(path) = player.step(&self.config.displays[key], forward) {
             self.apply(key, path, forward);
@@ -454,7 +504,12 @@ impl App {
         let keys: Vec<_> = self
             .players
             .iter()
-            .filter(|(k, p)| p.active(&self.config.displays[*k]))
+            .filter(|(k, p)| {
+                self.screens
+                    .iter()
+                    .any(|s| s.key == **k && s.caps.mirror.is_none())
+                    && p.active(&self.config.displays[*k])
+            })
             .map(|(k, _)| k.clone())
             .collect();
         let paused = !keys.is_empty() && keys.iter().all(|k| self.config.displays[k].paused);
@@ -462,9 +517,19 @@ impl App {
     }
 
     fn update(&mut self) {
+        self.queue_batches();
         let now = Instant::now();
         for (key, player) in &mut self.players {
-            player.schedule(&self.config.displays[key], now);
+            if (self.selected == *key && self.collages.editing())
+                || self
+                    .screens
+                    .iter()
+                    .any(|s| s.key == *key && s.caps.mirror.is_some())
+            {
+                player.due = None;
+            } else {
+                player.schedule(&self.config.displays[key], now);
+            }
         }
         self.clock.stop();
         if self.editor.pending.is_none()
@@ -505,6 +570,17 @@ impl App {
     fn action(&mut self, name: &str, index: i32, paths: Vec<PathBuf>) {
         let key = self.selected.clone();
         self.notice.clear();
+        if name.starts_with("collage-") {
+            if let Err(e) = self.collage_action(name, index, paths) {
+                self.notice = e;
+            }
+            self.update();
+            return;
+        }
+        if name == "show-transition" {
+            self.preview_transition();
+            return;
+        }
         if name.starts_with("shortcut-") {
             if self.editor.pending.is_none()
                 && let Err(e) = self.edit_shortcut(name)
@@ -611,8 +687,12 @@ impl App {
                 }
             }
             "single" | "slides" => {
+                self.collages.cancel(&key);
                 let p = self.profile(&key);
-                if p.slides == (name == "slides") {
+                if p.collage_enabled {
+                    p.collage_enabled = false;
+                    p.current = None;
+                } else if p.slides == (name == "slides") {
                     return;
                 }
                 p.slides = name == "slides";
@@ -623,6 +703,33 @@ impl App {
                 if let Some(&m) = INTERVALS.get(index as usize) {
                     self.profile(&key).minutes = m;
                     self.players.get_mut(&key).unwrap().due = None;
+                }
+            }
+            "image-fit" => {
+                if let Some(&fit) = Fit::ALL.get(index as usize)
+                    && let Err(e) = self.change_fit(&key, fit)
+                {
+                    self.notice = e;
+                }
+            }
+            "transition" => {
+                if let Some(&effect) = Transition::ALL.get(index as usize) {
+                    let p = self.profile(&key);
+                    if p.collage_enabled {
+                        p.collage_transition = effect;
+                    } else {
+                        p.transition = effect;
+                    }
+                }
+            }
+            "transition-duration" => {
+                if let Some(&ms) = Transition::DURATIONS.get(index as usize) {
+                    let p = self.profile(&key);
+                    if p.collage_enabled {
+                        p.collage_ms = ms;
+                    } else {
+                        p.transition_ms = ms;
+                    }
                 }
             }
             "shuffle" => {

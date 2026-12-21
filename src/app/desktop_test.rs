@@ -121,6 +121,8 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
     let mut fill_probe = None;
     let mut last = Instant::now();
     let mut slowest = Duration::ZERO;
+    let mut sample_start = None;
+    let mut first_batch = None;
     check.start(TimerMode::Repeated, Duration::from_millis(300), move || {
         slowest = slowest.max(last.elapsed());
         last = Instant::now();
@@ -129,8 +131,31 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
             std::process::exit(1);
         }
         with_app(|app| {
+            if step == 33
+                && sample_start.get_or_insert_with(Instant::now).elapsed()
+                    < Duration::from_millis(480)
+            {
+                return;
+            }
+            if step == 32
+                && app.config.displays[&app.selected].automatic()
+                && first_batch.get_or_insert_with(Instant::now).elapsed()
+                    < Duration::from_millis(1550)
+            {
+                return;
+            }
             if app.ui.is_none()
                 || app.scanning
+                || app
+                    .ui
+                    .as_ref()
+                    .is_some_and(|ui| ui.get_draft_busy() && ui.get_editing_collage())
+                || (step == 32
+                    && app.notice.is_empty()
+                    && app
+                        .ui
+                        .as_ref()
+                        .is_some_and(|ui| ui.get_batch_status() == "Preparing the next batch…"))
                 || app.previews.wanted.len() != app.previews.images.len()
             {
                 return;
@@ -149,7 +174,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             step += 1;
-            if step == 29 {
+            if step == 38 {
                 println!(
                     "WALLRELAY_METRICS {}",
                     serde_json::json!({
@@ -174,7 +199,9 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
         return Err(app.notice.clone().into());
     }
     for (key, player) in &app.players {
-        if player.items.len() < 2 || player.current(&app.config.displays[key]).is_none() {
+        if (player.items.len() < 2 && !app.config.displays[key].collage_enabled)
+            || player.current(&app.config.displays[key]).is_none()
+        {
             return Err(format!("Expected at least two matching images on {key}").into());
         }
     }
@@ -186,7 +213,15 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
     {
         return Err("Invalid preview size".into());
     }
-    if app.previews.images.len() > app.screens.len() + PAGE_SIZE {
+    if app.previews.images.len()
+        > app.screens.len()
+            + PAGE_SIZE
+            + if app.collages.editing() {
+                24 + PAGE_SIZE
+            } else {
+                0
+            }
+    {
         return Err("Unbounded preview cache".into());
     }
     let key = app.selected.clone();
@@ -548,7 +583,7 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             {
                 let ui = app.ui.as_ref().unwrap().clone_strong();
                 if app.editor.pending.is_none() || !(1..=15).contains(&ui.get_countdown()) {
-                    return Err("Preview changes did not start the confirmation countdown".into());
+                    return Err("Apply changes did not start the confirmation countdown".into());
                 }
                 capture(app, "rotation-confirm")?;
                 Timer::single_shot(Duration::ZERO, move || {
@@ -558,7 +593,7 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
                 });
             }
         }
-        _ => {
+        28 => {
             #[cfg(windows)]
             {
                 let d = &app.screens[1];
@@ -570,8 +605,138 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
                     return Err("Keep changes did not retain the selected portrait mode".into());
                 }
             }
+            let ui = app.ui.as_ref().unwrap().clone_strong();
+            ui.set_workspace(0);
+            app.action("workspace", 0, vec![]);
+            app.action("monitor", 0, vec![]);
+            app.screens[0].width = 1280;
+            app.screens[0].height = 720;
+            Timer::single_shot(Duration::ZERO, move || {
+                use slint::platform::{Key, WindowEvent};
+                let w = ui.window();
+                click_display_control(w, 245., 210.);
+                for key in [Key::DownArrow, Key::Return] {
+                    w.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+                    w.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+                }
+            });
+        }
+        29 => {
+            let ui = app.ui.as_ref().unwrap().clone_strong();
+            if ui.get_fit_index() != 1 {
+                return Err("Clicking Image fit did not select Fit".into());
+            }
+            Timer::single_shot(Duration::ZERO, move || {
+                click_display_control(ui.window(), 266., 85.)
+            });
+        }
+        30 => {
+            use slint::Model;
+            let ui = app.ui.as_ref().unwrap();
+            if !ui.get_editing_collage()
+                || !ui.get_draft_auto()
+                || !(5..=9).contains(&ui.get_pieces().row_count())
+            {
+                return Err("Automatic collage was not composed".into());
+            }
+            capture(app, "collage")?;
+            app.action("collage-auto", 0, vec![]);
+            app.action("collage-gap", 10, vec![]);
+        }
+        31 => app.action("collage-apply", 0, vec![]),
+        32 => {
+            let p = &app.config.displays[&key];
+            if !p.automatic()
+                || p.collage_transition != Transition::Cards
+                || app.players[&key].due.is_none()
+            {
+                return Err("Automatic collage did not start".into());
+            }
+            let old = p.current.clone();
+            let old_cells = p.collage.as_ref().unwrap().cells.clone();
+            capture(app, "automatic")?;
+            app.action("next", 0, vec![]);
+            let new = &app.config.displays[&key];
+            if new.current == old || new.collage.as_ref().unwrap().cells == old_cells {
+                return Err("Automatic batch did not advance".into());
+            }
+            app.action("show-transition", 0, vec![]);
+        }
+        33 => {
+            capture(app, "transition")?;
+            app.ui.as_ref().unwrap().set_show_sample(false);
+            app.action("collage-open", 0, vec![]);
+        }
+        34 => {
+            use slint::Model;
+            let ui = app.ui.as_ref().unwrap().clone_strong();
+            let p = ui.get_pieces().row_data(0).unwrap();
+            Timer::single_shot(Duration::ZERO, move || {
+                use slint::{
+                    LogicalPosition,
+                    platform::{PointerEventButton, WindowEvent},
+                };
+                let w = ui.window();
+                let size = w.size().to_logical(w.scale_factor());
+                let width = (size.width - 288.).min((size.height - 288.) * ui.get_canvas_ratio());
+                let height = width / ui.get_canvas_ratio();
+                let position = LogicalPosition::new(
+                    240. + (size.width - 240. - width) / 2. + p.fw * width / 2.,
+                    142. + (size.height - 288. - height) / 2. + p.fh * height / 2.,
+                );
+                let button = PointerEventButton::Left;
+                w.dispatch_event(WindowEvent::PointerMoved { position });
+                w.dispatch_event(WindowEvent::PointerPressed { position, button });
+                let position = LogicalPosition::new(position.x + 24., position.y + 18.);
+                w.dispatch_event(WindowEvent::PointerMoved { position });
+                w.dispatch_event(WindowEvent::PointerReleased { position, button });
+            });
+        }
+        35 => {
+            use slint::Model;
+            let ui = app.ui.as_ref().unwrap();
+            let p = ui.get_pieces().row_data(0).unwrap();
+            if ui.get_draft_auto() || !p.active || (p.left == 0. && p.top == 0.) {
+                return Err("Dragging a photo did not fix the draft".into());
+            }
+            let (x, y) = (p.left + p.fw, p.top + p.fh);
+            app.collage_pointer(0, x, y, 0.02, 0.02);
+            app.collage_pointer(2, x - 0.03, y - 0.03, 0.02, 0.02);
+            if app
+                .ui
+                .as_ref()
+                .unwrap()
+                .get_pieces()
+                .row_data(0)
+                .unwrap()
+                .fw
+                >= p.fw
+            {
+                return Err("Resize handle did not change the photo".into());
+            }
+            capture(app, "manual")?;
+            app.action("collage-apply", 0, vec![]);
+        }
+        36 => {
+            let p = &app.config.displays[&key];
+            let saved = p.collage.clone();
+            if !p.collage_enabled || p.automatic() || app.players[&key].due.is_some() {
+                return Err("Manual collage is still cycling".into());
+            }
+            app.action("next", 0, vec![]);
+            app.event(2);
+            if app.config.displays[&key].collage != saved {
+                return Err("Manual photos changed".into());
+            }
+            app.action("collage-open", 0, vec![]);
+        }
+        _ => {
+            if app.ui.as_ref().unwrap().get_draft_auto() {
+                return Err("Reopening a fixed layout changed it".into());
+            }
+            app.action("collage-cancel", 0, vec![]);
             println!(
-                "Verified playback, window reopening, display editing, four-screen snapping, profile save, revert, timeout and confirmation."
+                "Verified playback, display editing, profiles, image fit, transitions, automatic batches, drag, resize and fixed collages."
             );
             slint::quit_event_loop()?;
         }

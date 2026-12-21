@@ -14,11 +14,11 @@ pub struct Playback {
 
 impl Playback {
     pub fn active(&self, p: &Profile) -> bool {
-        p.slides && self.items.len() > 1
+        p.automatic() || (!p.collage_enabled && p.slides && self.items.len() > 1)
     }
 
     pub fn schedule(&mut self, p: &Profile, now: Instant) {
-        if self.active(p) && !p.paused {
+        if self.active(p) && p.cycling() {
             self.due.get_or_insert(now + p.period());
         } else {
             self.due = None;
@@ -35,6 +35,12 @@ impl Playback {
         self.items = items;
         self.history
             .retain(|path| self.items.iter().any(|i| &i.path == path));
+        if p.collage_enabled {
+            return self
+                .current(p)
+                .filter(|_| restore)
+                .map(|i| self.items[i].path.clone());
+        }
         if !p.slides
             && let Some(single) = &p.single
         {

@@ -1,9 +1,11 @@
 //! Windows shell integration. COM interfaces stay on their creating thread.
 mod imaging;
+mod transition;
+pub use transition::{Cover, animations_enabled};
 mod monitors;
 pub use monitors::{Transaction, brightness};
 mod tray;
-pub use imaging::{dimensions, thumb};
+pub use imaging::{dimensions, scaled, thumb};
 pub use tray::{Hotkey, hotkey, install, menu, reopen};
 
 use crate::{app::wr_event, library::Display};
@@ -117,6 +119,37 @@ fn enumerate() -> Result<Vec<Display>> {
     Ok(screens)
 }
 
+const POSITIONS: [DESKTOP_WALLPAPER_POSITION; 6] = [
+    DWPOS_FILL,
+    DWPOS_FIT,
+    DWPOS_STRETCH,
+    DWPOS_CENTER,
+    DWPOS_TILE,
+    DWPOS_SPAN,
+];
+
+pub fn image_fit(_: &str) -> Option<crate::library::Fit> {
+    let current = unsafe { desktop().ok()?.GetPosition().ok()? };
+    POSITIONS
+        .iter()
+        .position(|&p| p == current)
+        .map(|i| crate::library::Fit::ALL[i])
+}
+
+pub fn set_fit(_: &str, fit: crate::library::Fit) -> std::result::Result<(), String> {
+    let position = POSITIONS[fit as usize];
+    let set = || -> Result<()> {
+        let desktop = desktop()?;
+        unsafe {
+            if desktop.GetPosition()? != position {
+                desktop.SetPosition(position)?;
+            }
+        }
+        Ok(())
+    };
+    set().map_err(|e| format!("Could not set image fit: {e}"))
+}
+
 pub fn apply(key: &str, path: &Path) -> std::result::Result<(), String> {
     let id = HSTRING::from(key);
     let path = HSTRING::from(path.as_os_str());
@@ -131,28 +164,27 @@ pub fn apply(key: &str, path: &Path) -> std::result::Result<(), String> {
                 ));
             }
             desktop.SetWallpaper(&id, &path)?;
-            // Wallpaper fit is shared by all monitors on Windows.
-            if desktop.GetPosition()? != DWPOS_FILL {
-                desktop.SetPosition(DWPOS_FILL)?;
-            }
         }
         Ok(())
     };
     set().map_err(|e| format!("Could not set wallpaper: {e}"))
 }
 
-pub fn pick(folders: bool) -> Vec<PathBuf> {
-    select(folders).unwrap_or_default()
+pub fn pick(folders: bool, multiple: bool) -> Vec<PathBuf> {
+    select(folders, multiple).unwrap_or_default()
 }
 
-fn select(folders: bool) -> Result<Vec<PathBuf>> {
+fn select(folders: bool, multiple: bool) -> Result<Vec<PathBuf>> {
     init_com()?;
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let mut flags = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
         if folders {
-            flags |= FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT;
+            flags |= FOS_PICKFOLDERS;
+            if multiple {
+                flags |= FOS_ALLOWMULTISELECT;
+            }
         } else {
             flags |= FOS_FILEMUSTEXIST;
             dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC {

@@ -33,6 +33,7 @@ fn main() {
 fn windows_icon() {
     use resvg::{tiny_skia, usvg};
     println!("cargo:rerun-if-changed=ui/icons/logo.svg");
+    println!("cargo:rerun-if-changed=windows/WallRelay.manifest");
     let tree =
         usvg::Tree::from_data(include_bytes!("ui/icons/logo.svg"), &Default::default()).unwrap();
     let sizes = [16, 24, 32, 48, 64, 256];
@@ -69,6 +70,7 @@ fn windows_icon() {
     let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("WallRelay.ico");
     std::fs::write(&path, ico).unwrap();
     winresource::WindowsResource::new()
+        .set_manifest_file("windows/WallRelay.manifest")
         .set_icon(path.to_str().unwrap())
         .set("ProductName", "WallRelay")
         .set("FileDescription", "WallRelay")

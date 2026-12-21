@@ -3,6 +3,7 @@ import { Look, Label, Hint, Head, Action, DisplaySelector } from "controls.slint
 export struct Monitor {
     name: string, photo: image, cx: float, cy: float, w: float, h: float,
     row: float, laptop: bool, active: bool, mirrored: bool,
+    previous: image, progress: float, fit: int,
 }
 export struct DropTarget { dx: int, dy: int, valid: bool, hint: string }
 
@@ -17,7 +18,7 @@ component ScreenTile inherits Rectangle {
     if root.display.photo.width > 0: Image {
         width: 100%; height: 100%;
         source: root.display.photo;
-        image-fit: cover;
+        image-fit: root.display.fit==1 ? contain : root.display.fit==2 ? fill : cover;
     }
     if root.height >= 68px: Rectangle {
         y: parent.height - self.height;

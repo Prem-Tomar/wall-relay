@@ -4,12 +4,15 @@
 )]
 
 mod app;
+mod cards;
+mod collage;
 mod layout;
 mod library;
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 #[cfg_attr(windows, path = "win/mod.rs")]
 mod platform;
 mod playback;
+mod transitions;
 
 use std::{
     env,
@@ -20,7 +23,8 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { WallRelay, Tile } from "ui/main.slint";
+    export { Tile, Piece } from "ui/collage.slint";
+    export { WallRelay } from "ui/main.slint";
     export { Monitor, DropTarget } from "ui/arrange.slint";
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {

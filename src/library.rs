@@ -37,6 +37,36 @@ impl Display {
     }
 }
 
+pub use crate::transitions::Transition;
+
+// Keep the order shared with the wallpaper controls and AppKit bridge.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Fit {
+    #[default]
+    Fill,
+    Contain,
+    Stretch,
+    Center,
+    #[cfg(windows)]
+    Tile,
+    #[cfg(windows)]
+    Span,
+}
+
+impl Fit {
+    pub const ALL: &'static [Self] = &[
+        Self::Fill,
+        Self::Contain,
+        Self::Stretch,
+        Self::Center,
+        #[cfg(windows)]
+        Self::Tile,
+        #[cfg(windows)]
+        Self::Span,
+    ];
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
@@ -47,6 +77,12 @@ pub struct Profile {
     pub shuffle: bool,
     pub paused: bool,
     pub minutes: u32,
+    pub transition: Transition,
+    pub transition_ms: u32,
+    pub collage_transition: Transition,
+    pub collage_ms: u32,
+    pub collage: Option<crate::collage::Collage>,
+    pub collage_enabled: bool,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -58,10 +94,33 @@ impl Default for Profile {
             shuffle: true,
             paused: false,
             minutes: 30,
+            transition: Transition::Crossfade,
+            transition_ms: 600,
+            collage_transition: Transition::Cards,
+            collage_ms: 1500,
+            collage: None,
+            collage_enabled: false,
         }
     }
 }
 impl Profile {
+    pub fn timing(&self, collage: bool) -> (Transition, u32) {
+        if collage {
+            (self.collage_transition, self.collage_ms)
+        } else {
+            (self.transition, self.transition_ms)
+        }
+    }
+    pub fn automatic(&self) -> bool {
+        self.collage_enabled && self.collage.as_ref().is_some_and(|c| c.automatic)
+    }
+    pub fn cycling(&self) -> bool {
+        if self.collage_enabled {
+            self.automatic() && !self.paused
+        } else {
+            self.slides && !self.paused
+        }
+    }
     pub fn period(&self) -> Duration {
         Duration::from_secs(u64::from(self.minutes.clamp(1, 1440)) * 60)
     }
@@ -158,45 +217,67 @@ fn visible(entry: &walkdir::DirEntry) -> bool {
     !entry.file_name().to_string_lossy().starts_with('.')
 }
 
+pub fn folder_images(
+    folder: &Path,
+    cancel: impl Fn() -> bool,
+    unreadable: &mut usize,
+) -> Option<Vec<Photo>> {
+    let mut images = Vec::new();
+    for entry in WalkDir::new(folder).into_iter().filter_entry(visible) {
+        if cancel() {
+            return None;
+        }
+        let Ok(entry) = entry else {
+            *unreadable += 1;
+            continue;
+        };
+        let path = entry.path();
+        if !entry.file_type().is_file() || path.to_str().is_none() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(
+            ext.as_str(),
+            "jpg" | "jpeg" | "png" | "heic" | "heif" | "tiff" | "tif" | "bmp" | "webp"
+        ) {
+            continue;
+        }
+        if let Some(photo) = Photo::read(path) {
+            images.push(photo)
+        } else {
+            *unreadable += 1
+        }
+    }
+
+    images.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Some(images)
+}
+
 pub fn scan(profiles: Vec<(Display, Profile)>, cancel: impl Fn() -> bool) -> Option<Scan> {
     let mut unreadable = 0;
     let mut sources = BTreeMap::<PathBuf, Vec<Photo>>::new();
     let mut files = HashMap::new();
     for (screen, p) in profiles {
+        if p.collage_enabled {
+            let photos = p
+                .current
+                .as_deref()
+                .and_then(Photo::read)
+                .filter(|f| screen.accepts(f.width, f.height))
+                .into_iter()
+                .collect();
+            files.insert(screen.key, photos);
+            continue;
+        }
         let mut seen = BTreeSet::new();
         let mut items = Vec::new();
         for folder in p.folders {
             if !sources.contains_key(&folder) {
-                let mut images = Vec::new();
-                for entry in WalkDir::new(&folder).into_iter().filter_entry(visible) {
-                    if cancel() {
-                        return None;
-                    }
-                    let Ok(entry) = entry else {
-                        unreadable += 1;
-                        continue;
-                    };
-                    let path = entry.path();
-                    if !entry.file_type().is_file() || path.to_str().is_none() {
-                        continue;
-                    }
-                    let ext = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if !matches!(
-                        ext.as_str(),
-                        "jpg" | "jpeg" | "png" | "heic" | "heif" | "tiff" | "tif" | "bmp" | "webp"
-                    ) {
-                        continue;
-                    }
-                    if let Some(photo) = Photo::read(path) {
-                        images.push(photo)
-                    } else {
-                        unreadable += 1
-                    }
-                }
+                let images = folder_images(&folder, &cancel, &mut unreadable)?;
                 sources.insert(folder.clone(), images);
             }
             for image in &sources[&folder] {
@@ -289,6 +370,20 @@ mod tests {
             "a".into(),
             Profile {
                 minutes: 5,
+                transition: Transition::WipeRight,
+                transition_ms: 1500,
+                collage_enabled: true,
+                collage: Some(crate::collage::Collage {
+                    folder: dir.clone(),
+                    cells: vec![crate::collage::Cell {
+                        file: dir.join("Fixed.jpg"),
+                        x: 0.15,
+                        y: 0.2,
+                        w: 0.3,
+                        h: 0.65,
+                    }],
+                    ..Default::default()
+                }),
                 paused: true,
                 folders: vec![dir.join("First"), dir.join("Second")],
                 ..Default::default()
@@ -321,6 +416,23 @@ mod tests {
         assert!(restored.displays["a"].paused);
         assert_eq!(restored.displays["a"].folders.len(), 2);
         assert_eq!(restored.displays["a"].minutes, 5);
+        assert_eq!(restored.displays["a"].transition, Transition::WipeRight);
+        assert_eq!(
+            restored.setups["Work"].wallpapers["test"].transition_ms,
+            1500
+        );
+        let fixed = &restored.displays["a"];
+        assert_eq!(fixed.collage, config.displays["a"].collage);
+        assert_eq!(
+            fixed.collage,
+            restored.setups["Work"].wallpapers["test"].collage
+        );
+        assert_eq!(fixed.timing(true), (Transition::Cards, 1500));
+        assert_eq!(fixed.timing(false), (Transition::WipeRight, 1500));
+        assert!(fixed.collage_enabled && !fixed.automatic());
+        let legacy: Profile = serde_json::from_str(r#"{"minutes":30}"#).unwrap();
+        assert_eq!(legacy.transition, Transition::Crossfade);
+        assert_eq!(legacy.transition_ms, 600);
         assert!(!restored.displays["b"].slides);
         assert_eq!(restored.displays["b"].single, Some(dir.join("Fixed.jpg")));
         fs::write(&path, b"{").unwrap();

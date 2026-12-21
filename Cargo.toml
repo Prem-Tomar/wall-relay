@@ -8,10 +8,11 @@ description = "Per-display wallpapers and slideshows for the desktop"
 repository = "https://github.com/Prem-Tomar/wall-relay"
 
 [features]
-ui-test = ["dep:png", "windows/Win32_System_ProcessStatus", "windows/Win32_System_Threading"]
+ui-test = ["windows/Win32_System_ProcessStatus", "windows/Win32_System_Threading"]
 
 [dependencies]
-png = { version = "0.18", optional = true }
+tiny-skia = "0.12"
+png = "0.18"
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "unstable-winit-030", "renderer-femtovg", "renderer-software"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

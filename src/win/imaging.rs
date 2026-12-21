@@ -80,11 +80,24 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
 }
 
 pub fn thumb(path: &Path) -> Option<Pixels> {
-    preview(open(path).ok()?).ok()
+    preview(open(path).ok()?, 800, &GUID_WICPixelFormat32bppPRGBA).ok()
 }
 
-fn preview(photo: Photo) -> Result<Pixels> {
-    let scale = (800. / f64::from(photo.width.max(photo.height))).min(1.);
+pub fn scaled(path: &Path, limit: u32) -> Option<Pixels> {
+    preview(open(path).ok()?, limit, &GUID_WICPixelFormat32bppPRGBA).ok()
+}
+
+pub(super) fn backdrop(path: &Path, limit: u32) -> Option<Pixels> {
+    preview(
+        open(path).ok()?,
+        limit.min(4096),
+        &GUID_WICPixelFormat32bppBGR,
+    )
+    .ok()
+}
+
+fn preview(photo: Photo, limit: u32, format: &windows::core::GUID) -> Result<Pixels> {
+    let scale = (f64::from(limit) / f64::from(photo.width.max(photo.height))).min(1.);
     let scaled = |v: u32| (f64::from(v) * scale).round().max(1.) as u32;
     let transform = match photo.orientation {
         2 => WICBitmapTransformFlipHorizontal,
@@ -110,7 +123,7 @@ fn preview(photo: Photo) -> Result<Pixels> {
         )?;
         let rotated = photo.factory.CreateBitmapFlipRotator()?;
         rotated.Initialize(&scaler, transform)?;
-        let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPRGBA, &rotated)?;
+        let source = WICConvertBitmapSource(format, &rotated)?;
         let (mut w, mut h) = (0, 0);
         source.GetSize(&mut w, &mut h)?;
         let mut rgba = vec![0; (w * h * 4) as usize];
