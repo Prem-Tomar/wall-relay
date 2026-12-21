@@ -1,0 +1,186 @@
+import { ComboBox } from "std-widgets.slint";
+import { Look, Label, Hint, Head, Action } from "controls.slint";
+
+export struct Monitor {
+    name: string, photo: image, cx: float, cy: float, w: float, h: float,
+    row: float, laptop: bool, active: bool, mirrored: bool,
+}
+export struct DropTarget { dx: int, dy: int, valid: bool, hint: string }
+
+component ScreenTile inherits Rectangle {
+    in property <Monitor> display;
+    in property <int> number;
+    in property <bool> selected;
+    in property <bool> hovered;
+    background: #34405d;
+    border-radius: 7px;
+    clip: true;
+    if root.display.photo.width > 0: Image {
+        width: 100%; height: 100%;
+        source: root.display.photo;
+        image-fit: cover;
+    }
+    if root.height >= 68px: Rectangle {
+        y: parent.height - self.height;
+        height: 43px;
+        background: @linear-gradient(180deg, #090e1900, #090e19d9);
+        Label {
+            x: 10px; y: 14px; width: max(1px,parent.width - 20px); height: 22px;
+            text: root.display.name; color: white; font-weight: 550;
+            horizontal-alignment: center;
+        }
+    }
+    Rectangle {
+        x: min(12px, (parent.width - self.width)/2);
+        y: min(12px, (parent.height - self.height)/2);
+        width: min(28px, parent.width, parent.height); height: self.width;
+        background: root.selected ? #3269ef : #0f1528cf;
+        border-radius: 14px;
+        Label {text: root.number; color: white; font-weight: 650; horizontal-alignment: center;}
+    }
+    Rectangle {
+        border-width: root.selected ? 3px : 1px;
+        border-radius: 7px;
+        border-color: root.selected ? Look.blue : root.hovered ? Look.ink : Look.sub;
+    }
+}
+
+export component Arrangement inherits Rectangle {
+    in property <[Monitor]> monitors;
+    in property <float> span-w;
+    in property <float> span-h;
+    in property <[string]> names;
+    in property <int> selected;
+    in property <[string]> references;
+    in property <int> reference;
+    in property <int> alignment;
+    in property <[bool]> free-edges;
+    in property <[bool]> free-nudges;
+    in property <bool> connected;
+    in property <bool> can-undo;
+    in property <string> coordinates;
+    callback action(string,int);
+    callback snap(int,int,int,int) -> DropTarget;
+    callback drag(int, DropTarget);
+    background: Look.paper;
+    // Keep the original hit area fixed while the preview follows the nearest
+    // legal edge. Reposition and refit the map only when the pointer is released.
+    private property <int> moving: -1;
+    private property <DropTarget> target;
+    Rectangle {
+        height: 72px; y: 0px; background: Look.bar;
+        Head {x: 24px; y: 11px; height: 26px; text: "Arrange displays";}
+        Hint {
+            x: 24px; y: 38px; height: 21px; width: parent.width - 380px;
+            text: root.moving >= 0 && root.target.valid ? root.target.hint
+                : !root.connected ? "Line up the displays or drag one to reconnect the layout."
+                : !root.free-edges[0] && !root.free-edges[1] && !root.free-edges[2] && !root.free-edges[3]
+                    ? "Choose another neighbor or move an outer display first."
+                : "Drag a display to snap it to a free edge, or choose a position below.";
+        }
+        Action {x: parent.width - 338px; width: 90px; label: "Identify"; framed: true; pressed => {root.action("identify",0);}}
+        Action {x: parent.width - 238px; width: 124px; label: "Line up in a row"; framed: true; pressed => {root.action("arrange-row",0);}}
+        Action {x: parent.width - 104px; width: 80px; label: "Undo"; framed: true; enabled: root.can-undo; pressed => {root.action("arrange-undo",0);}}
+    }
+    canvas := Rectangle {
+        y: 72px; height: root.height - self.y - footer.height;
+        background: Look.stage; clip: true;
+        Image {
+            width: 100%; height: 100%; source: @image-url("icons/dots.svg");
+            horizontal-tiling: repeat; vertical-tiling: repeat;
+            colorize: Look.dark ? #34353b : #d1d5e1;
+        }
+        property <length> scale: min((self.width - 116px)/max(1,root.span-w),(self.height - 80px)/max(1,root.span-h));
+        for d[i] in root.monitors: Rectangle {
+            visible: !d.mirrored;
+            width: max(1px, d.w * canvas.scale - 6px);
+            height: max(1px, d.h * canvas.scale - 6px);
+            x: canvas.width/2 + d.cx * canvas.scale - self.width/2;
+            y: canvas.height/2 + d.cy * canvas.scale - self.height/2;
+            accessible-role: button;
+            accessible-label: (i+1) + " · " + d.name;
+            accessible-action-default => {root.action("monitor",i);}
+            ScreenTile {
+                display: d; number: i+1; selected: d.active && root.moving < 0;
+                hovered: pointer.has-hover;
+                opacity: root.moving==i && root.target.valid ? 0.28 : 1;
+            }
+            pointer := TouchArea {
+                mouse-cursor: self.pressed ? grabbing : grab;
+                moved => {
+                    if self.pressed && (root.moving==i || abs(self.mouse-x - self.pressed-x)>3px || abs(self.mouse-y - self.pressed-y)>3px) {
+                        root.moving=i;
+                        root.target=root.snap(i,round((self.mouse-x - self.pressed-x)/canvas.scale),
+                            round((self.mouse-y - self.pressed-y)/canvas.scale),round(6px/canvas.scale));
+                    }
+                }
+                pointer-event(e) => {
+                    if e.kind==PointerEventKind.up && root.moving==i {
+                        root.moving=-1;
+                        root.drag(i,root.target);
+                    }
+                    if e.kind==PointerEventKind.cancel {root.moving=-1;}
+                }
+                clicked => {root.action("monitor",i);}
+            }
+        }
+        if root.moving >= 0 && root.target.valid: ScreenTile {
+            display: root.monitors[root.moving]; number: root.moving+1; selected: true;
+            width: max(1px,self.display.w * canvas.scale - 6px);
+            height: max(1px,self.display.h * canvas.scale - 6px);
+            x: canvas.width/2 + (self.display.cx + root.target.dx)*canvas.scale - self.width/2;
+            y: canvas.height/2 + (self.display.cy + root.target.dy)*canvas.scale - self.height/2;
+        }
+    }
+    footer := Rectangle {
+        height: 162px; y: root.height - self.height;
+        Rectangle {y: 0px; height: 1px; background: Look.line;}
+        property <length> selector: (self.width - 48px - 442px)/2;
+        Hint {x: 24px; y: 13px; height: 20px; text: "Move display";}
+        ComboBox {
+            x: 24px; y: 36px; height: 34px; width: footer.selector;
+            model: root.names; current-index: root.selected;
+            selected(v) => {root.action("arrange-select",self.current-index);}
+        }
+        Hint {x: 36px + footer.selector; y: 13px; height: 20px; text: "Relative to";}
+        ComboBox {
+            x: 36px + footer.selector; y: 36px; height: 34px; width: footer.selector;
+            model: root.references; current-index: root.reference;
+            selected(v) => {root.action("arrange-reference",self.current-index);}
+        }
+        Hint {x: parent.width - 442px; y: 13px; height: 20px; text: "Align";}
+        ComboBox {
+            x: parent.width - 442px; y: 36px; height: 34px; width: 128px;
+            model: ["Top / left","Centers","Bottom / right"]; current-index: root.alignment;
+            selected(v) => {root.action("arrange-align",self.current-index);}
+        }
+        Hint {x: parent.width - 300px; y: 13px; height: 20px; text: "Place on a free edge";}
+        for side[i] in ["Left","Right","Above","Below"]: Action {
+            x: footer.width - 300px + i*71px; y: 36px; height: 34px; width: 63px;
+            label: side; framed: true; enabled: root.free-edges[i];
+            pressed => {root.action("arrange-place",i);}
+        }
+        Rectangle {x: 24px; y: 89px; height: 1px; width: parent.width - 48px; background: Look.line;}
+        Hint {x: 24px; y: 109px; height: 32px; text: "Nudge";}
+        for arrow[i] in ["←","↑","↓","→"]: Action {
+            x: 78px + 42px*i; y: 109px; width: 36px; framed: true; label: arrow;
+            description: "Nudge " + ["left","up","down","right"][i];
+            enabled: root.free-nudges[i];
+            pressed => {root.action("arrange-nudge",i);}
+        }
+        Hint {x: 260px; y: 109px; height: 32px; width: parent.width - 510px; text: root.coordinates;}
+        Action {x: parent.width - 230px; y: 109px; width: 94px; label: "Cancel"; framed: true; pressed => {root.action("arrange-cancel",0);}}
+        Action {x: parent.width - 124px; y: 109px; width: 100px; label: "Done"; accent: true; enabled: root.connected; pressed => {root.action("arrange-done",0);}}
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text==Key.Escape {root.action("arrange-cancel",0); return accept;}
+            if e.text==Key.LeftArrow {root.action("arrange-nudge",0); return accept;}
+            if e.text==Key.UpArrow {root.action("arrange-nudge",1); return accept;}
+            if e.text==Key.DownArrow {root.action("arrange-nudge",2); return accept;}
+            if e.text==Key.RightArrow {root.action("arrange-nudge",3); return accept;}
+            return reject;
+        }
+    }
+    init => {keys.focus();}
+}

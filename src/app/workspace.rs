@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(super) struct Editor {
     pub draft: Layout,
+    pub arrangement: Option<super::arrangement::Arrangement>,
     pub pending: Option<Preview>,
     timer: Timer,
     identify_timer: Timer,
@@ -320,20 +321,6 @@ impl App {
         }));
     }
 
-    pub(super) fn drag(&mut self, i: i32, x: i32, y: i32) {
-        if self.editor.pending.is_some() {
-            return;
-        }
-        if let Some(s) = self.screens.get(i as usize)
-            && let Some(p) = self.editor.draft.get(&s.key)
-        {
-            self.selected = s.key.clone();
-            let (x, y) = (p.x.saturating_add(x), p.y.saturating_add(y));
-            layout::move_to(&mut self.editor.draft, &s.key, x, y, 90);
-            self.render();
-        }
-    }
-
     fn snapshot(&self) -> Setup {
         Setup {
             layout: layout::current(&self.screens),
@@ -346,6 +333,9 @@ impl App {
     }
 
     pub(super) fn load_setup(&mut self, name: &str) -> Result<(), String> {
+        if self.editor.arrangement.is_some() {
+            return Err("Finish arranging displays before loading a profile.".into());
+        }
         let setup = self
             .config
             .setups
@@ -369,6 +359,12 @@ impl App {
         if name != "delete" {
             self.editor.delete.clear();
         }
+        if name.starts_with("arrange") {
+            if let Err(e) = self.arrange_action(name, index as usize) {
+                self.notice = e;
+            }
+            return true;
+        }
         if !matches!(
             name,
             "workspace"
@@ -377,7 +373,6 @@ impl App {
                 | "rate"
                 | "rotate"
                 | "primary"
-                | "nudge"
                 | "mirror"
                 | "preview"
                 | "identify"
@@ -543,13 +538,6 @@ impl App {
                         layout::make_main(draft, &key);
                         return Ok(());
                     }
-                    "nudge" => {
-                        let &(dx, dy) = [(-1, 0), (0, -1), (0, 1), (1, 0)]
-                            .get(i)
-                            .ok_or("Invalid direction.")?;
-                        layout::move_to(draft, &key, p.x + dx, p.y + dy, 0);
-                        return Ok(());
-                    }
                     "mirror" => {
                         if i == 0 {
                             if p.mirror.is_none() {
@@ -623,6 +611,9 @@ impl App {
     }
 
     pub(super) fn begin_preview(&mut self, profile: Option<String>) -> Result<(), String> {
+        if self.editor.arrangement.is_some() {
+            return Err("Finish arranging displays before starting a preview.".into());
+        }
         if self.editor.pending.is_some() {
             return Err("Confirm or revert the current preview first.".into());
         }

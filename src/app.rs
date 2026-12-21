@@ -1,3 +1,4 @@
+mod arrangement;
 mod commands;
 #[cfg(feature = "ui-test")]
 mod desktop_test;
@@ -121,7 +122,14 @@ impl App {
     fn open(&mut self) -> Result<(), slint::PlatformError> {
         if self.ui.is_none() {
             let ui = WallRelay::new()?;
-            ui.on_drag(|i, x, y| with_app(|app| app.drag(i, x, y)));
+            ui.on_snap(|i, x, y, r| {
+                APP.with_borrow(|app| {
+                    app.as_ref()
+                        .and_then(|app| app.snap(i, x, y, r))
+                        .unwrap_or_default()
+                })
+            });
+            ui.on_drag(|i, target| with_app(|app| app.drag(i, target)));
             ui.on_action(|name, index| {
                 let paths = match name.as_str() {
                     "add" => platform::pick(true),
@@ -223,6 +231,7 @@ impl App {
             }
             9 if !self.config.minimize_to_tray && !self.config.hide_taskbar => {}
             8 | 9 => {
+                self.cancel_arrangement();
                 if let Some(ui) = &self.ui {
                     let _ = ui.hide();
                 }
@@ -235,6 +244,7 @@ impl App {
     }
 
     fn enumerate(&mut self) {
+        self.cancel_arrangement();
         self.editor.dismiss_labels();
         let before = self.connected_keys();
         match platform::displays() {
@@ -270,6 +280,7 @@ impl App {
     }
 
     fn connect(&mut self) {
+        self.cancel_arrangement();
         self.clock.stop();
         self.editor.chosen.clear();
         self.editor.draft = crate::layout::current(&self.screens);

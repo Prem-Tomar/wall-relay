@@ -89,6 +89,44 @@ fn filename(path: &Path) -> SharedString {
         .into()
 }
 
+// Reserve one caption/stand gutter between vertically disjoint screens.
+// A portrait screen spanning two rows belongs halfway between their centers.
+fn map_rows(screens: &[super::Display]) -> (i32, Vec<f32>) {
+    let ranks = |reverse: bool| {
+        let mut order: Vec<_> = (0..screens.len()).collect();
+        let top = |i: usize| {
+            if reverse {
+                -screens[i].y - screens[i].h
+            } else {
+                screens[i].y
+            }
+        };
+        order.sort_by(|&a, &b| top(a).total_cmp(&top(b)));
+        let mut ends = f32::INFINITY;
+        let mut rank = 0;
+        let mut rows = vec![0; screens.len()];
+        for i in order {
+            if top(i) >= ends {
+                rank += 1;
+                ends = f32::INFINITY;
+            }
+            ends = ends.min(top(i) + screens[i].h);
+            rows[i] = rank;
+        }
+        (rank, rows)
+    };
+    let (count, above) = ranks(false);
+    let (_, below) = ranks(true);
+    (
+        count,
+        above
+            .into_iter()
+            .zip(below)
+            .map(|(a, b)| (a - b) as f32 * 0.5)
+            .collect(),
+    )
+}
+
 impl App {
     pub(super) fn render(&mut self) {
         let Some(ui) = &self.ui else { return };
@@ -103,6 +141,7 @@ impl App {
         ui.set_using_software(self.software);
         ui.set_background_mode(!self.config.quit_on_close);
         ui.set_notice(self.notice.as_str().into());
+        ui.set_arranging(self.editor.arrangement.is_some());
         let screens = &self.screens;
         let Some(screen) = screens.iter().find(|s| s.key == self.selected) else {
             ui.set_monitors(Default::default());
@@ -114,6 +153,7 @@ impl App {
             ui.set_sizes(Default::default());
             ui.set_rates(Default::default());
             ui.set_changed_layout(false);
+            ui.set_can_arrange(false);
             ui.set_can_read_brightness(false);
             ui.set_mode_info(Default::default());
             ui.set_coordinates(Default::default());
@@ -126,6 +166,7 @@ impl App {
             return;
         };
         self.render_workspace(ui, screen);
+        self.render_arrangement(ui);
         let mut map = self.screens.clone();
         if ui.get_workspace() > 0 {
             for s in &mut map {
@@ -134,7 +175,7 @@ impl App {
                     s.y = p.y as f32;
                     s.w = p.mode.width as f32;
                     s.h = p.mode.height as f32;
-                    if p.mirror.is_some() {
+                    if p.mirror.is_some() && !ui.get_arranging() {
                         s.x += 80.;
                         s.y += 80.;
                     }
@@ -156,9 +197,12 @@ impl App {
             .map(|s| s.y + s.h)
             .fold(f32::NEG_INFINITY, f32::max);
         let mut wanted = Vec::new();
+        let (gutters, rows) = map_rows(screens);
+        ui.set_gutters(gutters);
         let monitors = screens
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let mirror = if ui.get_workspace() > 0 {
                     self.editor
                         .draft
@@ -179,6 +223,8 @@ impl App {
                 wanted.push(path.clone());
                 Monitor {
                     name: s.name.as_str().into(),
+                    mirrored: mirror.is_some(),
+                    row: rows[i],
                     laptop: s.builtin,
                     active: s.key == self.selected
                         || (ui.get_workspace() == 0 && source.key == self.selected),

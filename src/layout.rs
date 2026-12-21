@@ -3,6 +3,8 @@ use crate::library::{Display, Profile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod arrange;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Mode {
     pub width: u32,
@@ -62,6 +64,16 @@ pub struct Placement {
     pub mode: Mode,
     pub rotation: u32,
     pub mirror: Option<String>,
+}
+impl Placement {
+    // Positive lengths overlap, zero touches and negative lengths are gaps.
+    pub fn intersection(&self, other: &Self) -> (i32, i32) {
+        let dx = (self.x + self.mode.width as i32).min(other.x + other.mode.width as i32)
+            - self.x.max(other.x);
+        let dy = (self.y + self.mode.height as i32).min(other.y + other.mode.height as i32)
+            - self.y.max(other.y);
+        (dx, dy)
+    }
 }
 pub type Layout = BTreeMap<String, Placement>;
 
@@ -149,6 +161,12 @@ pub fn validate(layout: &Layout, screens: &[Display]) -> Result<(), String> {
             }
         }
     }
+    validate_geometry(layout)
+}
+
+// A layout can be edited while other mode changes are still pending. Check
+// the desktop geometry independently of driver capabilities during a drag.
+pub fn validate_geometry(layout: &Layout) -> Result<(), String> {
     let independent: Vec<_> = layout.values().filter(|p| p.mirror.is_none()).collect();
     let main = independent
         .iter()
@@ -158,8 +176,7 @@ pub fn validate(layout: &Layout, screens: &[Display]) -> Result<(), String> {
     let mut edges = vec![];
     for (i, a) in independent.iter().enumerate() {
         for (j, b) in independent.iter().enumerate().skip(i + 1) {
-            let dx = (a.x + a.mode.width as i32).min(b.x + b.mode.width as i32) - a.x.max(b.x);
-            let dy = (a.y + a.mode.height as i32).min(b.y + b.mode.height as i32) - a.y.max(b.y);
+            let (dx, dy) = a.intersection(b);
             if dx > 0 && dy > 0 {
                 return Err("Displays overlap. Align their edges or use mirroring.".into());
             }
@@ -214,46 +231,12 @@ pub fn make_main(layout: &mut Layout, key: &str) {
     }
 }
 
-pub fn move_to(layout: &mut Layout, key: &str, x: i32, y: i32, snap: i32) {
+pub fn move_to(layout: &mut Layout, key: &str, x: i32, y: i32) {
     let p = &layout[key];
     if p.mirror.is_some() {
         return;
     }
     let main = p.x == 0 && p.y == 0;
-    let (w, h) = (p.mode.width as i32, p.mode.height as i32);
-    let (mut x, mut y) = (x.clamp(-100000, 100000), y.clamp(-100000, 100000));
-    let (raw_x, raw_y) = (x, y);
-    let (mut sx, mut sy) = (snap, snap);
-    for (k, other) in layout.iter() {
-        if k == key || other.mirror.is_some() {
-            continue;
-        }
-        let (ow, oh) = (other.mode.width as i32, other.mode.height as i32);
-        for v in [
-            other.x - w,
-            other.x + ow,
-            other.x,
-            other.x + ow - w,
-            other.x + (ow - w) / 2,
-        ] {
-            if (v - raw_x).abs() < sx {
-                sx = (v - raw_x).abs();
-                x = v;
-            }
-        }
-        for v in [
-            other.y - h,
-            other.y + oh,
-            other.y,
-            other.y + oh - h,
-            other.y + (oh - h) / 2,
-        ] {
-            if (v - raw_y).abs() < sy {
-                sy = (v - raw_y).abs();
-                y = v;
-            }
-        }
-    }
     let p = layout.get_mut(key).unwrap();
     p.x = x;
     p.y = y;
@@ -365,7 +348,8 @@ mod tests {
         make_main(&mut draft, "1");
         assert_eq!(draft["0"].x, -1920);
         assert!(validate(&draft, &screens).is_ok());
-        move_to(&mut draft, "2", 1930, 7, 20);
+        let (x, y) = arrange::snap(&draft, "2", 1930, 7, 20).unwrap();
+        move_to(&mut draft, "2", x, y);
         assert_eq!(draft["2"].x, 1920);
         let p = draft.get_mut("2").unwrap();
         p.rotation = 90;
@@ -379,9 +363,9 @@ mod tests {
     fn rejects_overlaps_and_gaps_but_accepts_a_mirror_pair() {
         let screens = displays();
         let mut draft = current(&screens);
-        move_to(&mut draft, "2", 4200, 0, 0);
+        move_to(&mut draft, "2", 4200, 0);
         assert!(validate(&draft, &screens).is_err());
-        move_to(&mut draft, "2", 1920, 0, 0);
+        move_to(&mut draft, "2", 1920, 0);
         assert!(validate(&draft, &screens).is_err());
         draft.get_mut("2").unwrap().mirror = Some("1".into());
         assert!(validate(&draft, &screens).is_ok());

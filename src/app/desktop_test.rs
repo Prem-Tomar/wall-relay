@@ -149,7 +149,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             step += 1;
-            if step == 20 {
+            if step == 25 {
                 println!(
                     "WALLRELAY_METRICS {}",
                     serde_json::json!({
@@ -399,19 +399,133 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             app.action("preview", 0, vec![]);
             app.action("keep", 0, vec![]);
         }
-        _ => {
+        19 => {
             if app.editor.draft[&key].rotation != 90
                 || app.players[&key].items.iter().any(|p| p.width <= p.height)
             {
                 return Err("Rotated screen has stale wallpapers".into());
             }
+            let folders = app.config.displays[&key].folders.clone();
+            app.screens = vec![
+                screen("NE180QA1-MM0", 0., 3840., 2400., 3840, 2400, true),
+                screen("DELL U2725QE", 3840., 3840., 2160., 3840, 2160, false),
+                screen("DELL U2723QE", -3840., 3840., 2160., 3840, 2160, false),
+                screen("PG32UCDM", 0., 3840., 2160., 3840, 2160, false),
+            ];
+            app.screens[1].y = 240.;
+            app.screens[2].y = 240.;
+            app.screens[3].y = -2160.;
+            for screen in &app.screens {
+                app.config
+                    .displays
+                    .entry(screen.key.clone())
+                    .or_default()
+                    .folders = folders.clone();
+            }
+            app.connect();
+        }
+        20 => {
+            for i in 0..4 {
+                app.action("monitor", i, vec![]);
+                app.action(
+                    "tile",
+                    i % app.players[&app.selected].items.len() as i32,
+                    vec![],
+                );
+            }
+        }
+        21 => {
+            use slint::Model;
+            let ui = app.ui.as_ref().unwrap();
+            let rows = ui.get_monitors().iter().map(|m| m.row).collect::<Vec<_>>();
+            if ui.get_gutters() != 1 || rows != [0.5, 0.5, 0.5, -0.5] {
+                return Err("Stacked displays lost space for their labels.".into());
+            }
+            capture(app, "stacked")?;
+            app.action("monitor", 1, vec![]);
+            app.action("arrange", 0, vec![]);
+        }
+        22 => {
+            use slint::Model;
+            let ui = app.ui.as_ref().unwrap();
+            if !ui.get_arranging()
+                || !ui.get_connected()
+                || ui.get_free_edges().iter().collect::<Vec<_>>() != [false, true, false, true]
+                || ui.get_free_nudges().iter().collect::<Vec<_>>() != [false, true, true, false]
+            {
+                return Err("Occupied edges were offered as placement targets".into());
+            }
+            capture(app, "arrange")?;
+            let ui = ui.clone_strong();
+            Timer::single_shot(Duration::ZERO, move || drag_over_laptop(ui.window()));
+        }
+        23 => {
+            let p = &app.editor.draft["DELL U2725QE"];
+            if (p.x, p.y) != (3840, 0) || !app.ui.as_ref().unwrap().get_can_undo() {
+                return Err(
+                    format!("Drop failed to snap at the top right: {}, {}", p.x, p.y).into(),
+                );
+            }
+            app.action("arrange-undo", 0, vec![]);
+            if app.editor.draft != crate::layout::current(&app.screens) {
+                return Err("Undo lost a previous position".into());
+            }
+            app.action("arrange-row", 0, vec![]);
+            app.action("arrange-cancel", 0, vec![]);
+            if app.editor.draft != crate::layout::current(&app.screens) {
+                return Err("Cancel kept an unconfirmed move".into());
+            }
+            app.action("arrange", 0, vec![]);
+            app.action("arrange-place", 3, vec![]);
+            app.action("arrange-nudge", 0, vec![]);
+            app.action("arrange-done", 0, vec![]);
+            let p = &app.editor.draft["DELL U2725QE"];
+            if (p.x, p.y) != (-1, 2400) || app.editor.pending.is_some() || app.screens[1].x != 3840.
+            {
+                return Err("Done should only stage the new position.".into());
+            }
+            app.action("preview", 0, vec![]);
+            if app.editor.pending.is_none() {
+                return Err("Arrangement could not be previewed".into());
+            }
+            app.action("revert", 0, vec![]);
+        }
+        _ => {
+            if app.editor.draft != crate::layout::current(&app.screens) || app.screens[1].x != 3840.
+            {
+                return Err("Arrangement was not restored".into());
+            }
             println!(
-                "Verified playback, window reopening, display editing, profile save, revert, timeout and confirmation."
+                "Verified playback, window reopening, display editing, four-screen snapping, profile save, revert, timeout and confirmation."
             );
             slint::quit_event_loop()?;
         }
     }
     Ok(())
+}
+
+// Exercise the Slint pointer bindings with a drop 890 desktop pixels inside
+// the laptop. This runs outside with_app because dispatch calls back into App.
+fn drag_over_laptop(window: &slint::Window) {
+    use slint::{
+        LogicalPosition,
+        platform::{PointerEventButton, WindowEvent},
+    };
+    let size = window.size().to_logical(window.scale_factor());
+    let canvas_height = size.height - 72. - 162.;
+    let zoom = ((size.width - 116.) / 11520.).min((canvas_height - 80.) / 4560.);
+    let center = LogicalPosition::new(
+        size.width / 2. + 3840. * zoom,
+        72. + canvas_height / 2. + 1200. * zoom,
+    );
+    let position = LogicalPosition::new(center.x - 890. * zoom, center.y - 240. * zoom);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button,
+    });
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
 fn capture(app: &App, name: &str) -> Result<(), Box<dyn Error>> {

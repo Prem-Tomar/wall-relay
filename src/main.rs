@@ -20,7 +20,8 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
-    export { WallRelay, Monitor, Tile } from "ui/main.slint";
+    export { WallRelay, Tile } from "ui/main.slint";
+    export { Monitor, DropTarget } from "ui/arrange.slint";
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = start();

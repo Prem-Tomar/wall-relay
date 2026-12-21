@@ -46,8 +46,8 @@ WallRelay reads subfolders and skips hidden entries. Removing a folder from a pr
 ### Display layouts and profiles
 
 1. Choose **Identify** to show screen numbers for four seconds. Press Escape to dismiss them sooner. In **Displays**, select a screen by number or click it on the map.
-2. Drag the screen until it shares an edge with another screen. Use the arrows for small adjustments. Pick a resolution, refresh rate and main display. On Windows you can also rotate, mirror or extend. A mirror follows its source wallpaper. Extend it again to restore independent playback.
-3. Choose **Preview changes**. Check the physical screens and select **Keep** within 15 seconds. Choose **Revert** or let the timer expire to undo the changes.
+2. Choose **Arrange displays…** to open the large map. Drag a numbered image to a free edge. The blue outline shows where it will land. For precise positioning, choose the display to move, its neighbor and the alignment, then select **Left**, **Right**, **Above** or **Below**. Unavailable positions are dimmed. Nudge with the arrows, undo a move or line up every screen in a row. **Cancel** discards this arrangement. **Done** returns to Displays with your draft.
+3. Pick a resolution, refresh rate and main display. On Windows you can also rotate, mirror or extend. A mirror follows its source wallpaper. Extend it again to restore independent playback. Choose **Preview changes**, check the physical screens and select **Keep changes** within 15 seconds. Choose **Revert** or let the timer expire to undo the changes.
 4. Open **Profiles**, enter a name and choose **Save current desktop**. To switch, select a saved entry and choose **Apply profile**. Wallpaper preferences take effect after confirmation. Enable **Restore on matching display reconnect** to prompt for that profile when the same screens reconnect.
 5. Open Settings to assign keyboard shortcuts for identification, playback or profile previews. Use **Quit** from the tray or menu bar to end background playback and release shortcuts.
 

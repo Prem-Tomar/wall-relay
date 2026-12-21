@@ -15,12 +15,12 @@ The x64 install test disabled optional shortcuts and startup. Windows executable
 
 ## Reproduce the automated checks
 
-Run `python scripts/regression.py` in a graphical session. The runner builds with the locked dependencies and writes logs, a summary and JSON metrics under `target/regression`. UI snapshots go to `target/ui-test`. The last run passed all 15 Rust tests and the following two desktop runs.
+Run `python scripts/regression.py` in a graphical session. The runner builds with the locked dependencies and writes logs, a summary and JSON metrics under `target/regression`. UI snapshots go to `target/ui-test`. The four-display arrangement build passed all 18 Rust tests and the following two desktop runs.
 
 | Renderer | First preview | Longest interval on a 300 ms timer | Peak working set |
 | --- | ---: | ---: | ---: |
-| Software | 328 ms | 301 ms | 69.3 MiB |
-| FemtoVG | 490 ms | 352 ms | 164.4 MiB |
+| Software | 324 ms | 301 ms | 69.3 MiB |
+| FemtoVG | 486 ms | 352 ms | 164.7 MiB |
 
 These single-run measurements include startup and loading generated photos. They describe this host only. Twelve 8K JPEGs supplied the image workload. A separate color pattern checked that the renderer cropped both sides of a 16∶9 image in a 16∶10 frame without stretching it.
 
@@ -28,6 +28,7 @@ These single-run measurements include startup and loading generated photos. They
 | --- | --- |
 | Discovery and recovery (#1–4) | Real enumeration found a 3840 × 2400 laptop panel and three 3840 × 2160 external monitors. Simulations rejected duplicate identities, restored rejected previews and rolled back an expired preview. |
 | Modes and layouts (#5–10) | Simulated checks distinguished HiDPI variants, detected substituted refresh rates, invalid spacing and missing modes, preserved an independent third screen during mirror preview and rejected an incompatible mirror. |
+| Arrangement (#8) | The four-display test dragged a 3840 × 2160 screen 890 pixels into a 3840 × 2400 laptop. It snapped to the laptop’s right edge. Occupied sides and invalid nudges were disabled. Undo, row layout, Cancel, Done and Revert preserved the expected positions. Compare `stacked.png` and `arrange.png` in the snapshot folder. |
 | Playback and profiles (#11–16) | Simulations exercised orientation filtering, previous and next, pause, close and reopen, shortcut assignment, profile persistence, Work → Gaming → Work, loss of a saved photo during confirmation and reconnect after device reordering. |
 | Desktop commands (#24) | The packaged x64 app served 11 simultaneous discovery requests and rejected a detached target. The session marker disappeared on exit. Simulations covered malformed data, version errors and expiry after a client left a preview. |
 | Hardware investigations (#17–18) | Windows reported HDR available on two displays and unsupported on two. The brightness query is opt-in and was not exercised on hardware. Neither control writes a hardware setting. |
