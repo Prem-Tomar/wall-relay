@@ -529,7 +529,7 @@ impl Cover {
         }
     }
 
-    fn ready(&self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
         unsafe {
             if !IsWindow(Some(self.window)).as_bool()
                 || GetParent(self.window).ok() != Some(self.parent)
@@ -630,6 +630,9 @@ impl Drop for Cover {
             if !IsWindow(Some(self.window)).as_bool() {
                 return;
             }
+            // A visible STATIC can repaint its empty background synchronously
+            // when STM_SETIMAGE detaches the bitmap.
+            let _ = ShowWindow(self.window, SW_HIDE);
             let old = SendMessageW(
                 self.window,
                 STM_SETIMAGE,

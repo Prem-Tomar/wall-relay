@@ -63,6 +63,11 @@ fn desktop() -> Result<IDesktopWallpaper> {
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
 }
 
+#[cfg(test)]
+pub(crate) fn has_system_slideshow() -> Result<bool> {
+    Ok(unsafe { desktop()?.GetStatus()?.0 & DSS_SLIDESHOW.0 != 0 })
+}
+
 pub fn displays() -> std::result::Result<Vec<Display>, String> {
     enumerate().map_err(|e| format!("Reading displays: {e}"))
 }
@@ -150,6 +155,15 @@ pub fn set_fit(_: &str, fit: crate::library::Fit) -> std::result::Result<(), Str
         Ok(())
     };
     set().map_err(|e| format!("Could not set image fit: {e}"))
+}
+
+pub(crate) fn wallpaper_selected(key: &str, expected: &Path) -> bool {
+    let Ok(desktop) = desktop() else { return false };
+    unsafe {
+        desktop
+            .GetWallpaper(&HSTRING::from(key))
+            .is_ok_and(|value| Path::new(&take_string(value)) == expected)
+    }
 }
 
 pub fn apply(key: &str, path: &Path) -> std::result::Result<(), String> {

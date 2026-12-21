@@ -22,10 +22,82 @@ struct Staged {
     path: PathBuf,
 }
 
+// Explorer accepts SetWallpaper before it finishes painting. The path is
+// necessary confirmation, but it is not a presentation fence. Keep the final
+// frame opaque through the repaint, then blend into the native rendering.
+#[cfg(windows)]
+struct Handoff {
+    path: PathBuf,
+    check_at: Instant,
+    deadline: Instant,
+    release: Option<Instant>,
+}
+
+#[cfg(windows)]
+impl Handoff {
+    fn new(path: PathBuf, now: Instant) -> Self {
+        Self {
+            path,
+            check_at: now + Duration::from_millis(1500),
+            deadline: now + Duration::from_secs(5),
+            release: None,
+        }
+    }
+
+    fn progress(&mut self, now: Instant, selected: impl FnOnce(&Path) -> bool) -> f32 {
+        if self.release.is_none() && now >= self.check_at {
+            if now >= self.deadline || selected(&self.path) {
+                self.release = Some(now + Duration::from_millis(300));
+            } else {
+                self.check_at = now + Duration::from_millis(150);
+            }
+        }
+        self.release.map_or(0., |at| {
+            ease(now.saturating_duration_since(at).as_secs_f32() / 0.2)
+        })
+    }
+}
+
+struct Settling {
+    image: Rc<platform::Cover>,
+    #[cfg(windows)]
+    handoff: Handoff,
+    #[cfg(target_os = "macos")]
+    until: Instant,
+}
+
+impl Settling {
+    #[cfg(windows)]
+    fn keep(&mut self, key: &str, now: Instant) -> bool {
+        if !self.image.ready() {
+            return false;
+        }
+        let t = self
+            .handoff
+            .progress(now, |path| platform::wallpaper_selected(key, path));
+        if t > 0. {
+            self.image.reveal(&Transition::Crossfade.frame(t, 1.));
+        }
+        t < 1.
+    }
+
+    #[cfg(target_os = "macos")]
+    fn keep(&mut self, _key: &str, now: Instant) -> bool {
+        now < self.until
+    }
+
+    fn reuse(&self) -> Rc<platform::Cover> {
+        // A second Next during the handoff needs an opaque starting frame.
+        #[cfg(windows)]
+        self.image.reveal(&Transition::Crossfade.frame(0., 1.));
+        self.image.clone()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
     active: HashMap<String, Effect>,
-    settling: HashMap<String, (Rc<platform::Cover>, Instant)>,
+    settling: HashMap<String, Settling>,
     timer: Timer,
 }
 
@@ -128,7 +200,7 @@ impl Effects {
             .get(key)
             .and_then(|e| e.staged.as_ref())
             .map(|s| s.image.clone())
-            .or_else(|| self.settling.get(key).map(|(image, _)| image.clone()))
+            .or_else(|| self.settling.get(key).map(Settling::reuse))
     }
 
     pub(super) fn original(&self, key: &str) -> Option<&PathBuf> {
@@ -197,7 +269,13 @@ impl Effects {
             staged.image.present();
             self.settling.insert(
                 key.to_owned(),
-                (staged.image, Instant::now() + Duration::from_millis(450)),
+                Settling {
+                    image: staged.image,
+                    #[cfg(windows)]
+                    handoff: Handoff::new(staged.path, Instant::now()),
+                    #[cfg(target_os = "macos")]
+                    until: Instant::now() + Duration::from_millis(450),
+                },
             );
         }
         Ok(())
@@ -213,7 +291,7 @@ impl Effects {
 
     fn tick(&mut self, screens: &[Display], ui: Option<&crate::WallRelay>) -> Result<(), String> {
         let now = Instant::now();
-        self.settling.retain(|_, (_, until)| now < *until);
+        self.settling.retain(|key, layer| layer.keep(key, now));
         let mut finished = vec![];
         let tiles = ui.map(|ui| ui.get_monitors());
         for (key, effect) in &mut self.active {
@@ -370,9 +448,48 @@ fn sample(warm: bool) -> tiny_skia::Pixmap {
     pic
 }
 
+#[cfg(all(windows, test))]
+#[path = "handoff_test.rs"]
+mod handoff_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn handoff_waits_for_the_repaint_and_late_selection() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut hold = Handoff::new("next.png".into(), start);
+        for ms in [0, 450, 850, 1400] {
+            assert_eq!(
+                hold.progress(at(ms), |_| panic!("too early to release")),
+                0.
+            );
+        }
+        assert_eq!(hold.progress(at(1500), |_| false), 0.);
+        assert_eq!(
+            hold.progress(at(1600), |_| panic!("polling too quickly")),
+            0.
+        );
+        assert_eq!(
+            hold.progress(at(2000), |path| path == Path::new("next.png")),
+            0.
+        );
+        assert_eq!(hold.progress(at(2299), |_| false), 0.);
+        assert_eq!(hold.progress(at(2400), |_| false), 0.5);
+        assert_eq!(hold.progress(at(2500), |_| false), 1.);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn handoff_is_bounded_if_the_shell_never_confirms() {
+        let start = Instant::now();
+        let mut hold = Handoff::new("missing.png".into(), start);
+        assert_eq!(hold.progress(start + Duration::from_secs(5), |_| false), 0.);
+        assert_eq!(hold.progress(start + Duration::from_secs(6), |_| false), 1.);
+    }
+
     #[test]
     fn easing_is_bounded_and_monotonic() {
         assert_eq!((ease(-0.1), ease(0.5), ease(1.1)), (0., 0.5, 1.));
