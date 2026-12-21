@@ -45,6 +45,10 @@ cargo test --locked
 
 The desktop test requires a Mac with a graphical session. It generates twelve 8K JPEGs in `target/Horizons`, opens isolated test windows for software and automatic renderer selection, and writes snapshots to `target/ui-test`. The test simulates two landscape displays and one portrait display without applying real wallpapers or modifying login settings. Physical 8K output, actual login launches and wallpaper changes across macOS Spaces still need hardware testing.
 
+## Contributing
+
+Pull requests are welcome. Fork WallRelay, make your changes on a branch, and [open a pull request](https://github.com/Prem-Tomar/wall-relay/compare) against `main`. See the [contribution guide](CONTRIBUTING.md) for testing and review tips.
+
 ## License
 
 [GNU General Public License, version 3 only](LICENSE).
