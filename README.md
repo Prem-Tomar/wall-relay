@@ -1,6 +1,6 @@
 # WallRelay
 
-Arrange your monitors, choose a photo, video or slideshow for each screen, and save the whole setup as a profile. Keep a fixed photo on your laptop while a portrait monitor cycles through a folder of photos. When you reconnect your dock, WallRelay can offer to restore that layout.
+WallRelay lets you arrange monitors and choose a different wallpaper for each screen. Keep a photo on your laptop, loop a muted video on a second display, or cycle through collages on a third. Save the layout and wallpaper choices as a profile to restore when you reconnect your dock.
 
 [Windows](#windows) · [macOS](#macos) · [Feature tour](#set-up-your-displays) · [Profiles](#save-a-setup-for-later) · [Shortcuts](#background-playback-and-shortcuts) · [Troubleshooting](#troubleshooting) · [Roadmap](https://github.com/Prem-Tomar/wall-relay/issues/29)
 
@@ -16,13 +16,11 @@ WallRelay uses Rust, Slint and native desktop APIs. The desktop app runs indepen
 | Windows 11 ARM64 | Cross-compiled and packaged. Native hardware testing is pending. |
 | macOS 12 or later, Intel and Apple silicon | Build scripts are available for both architectures. Native builds and hardware checks are pending for this revision. |
 
-The [verification report](docs/verification.md) separates simulated tests from physical display checks. The screenshots here use simulated monitors and generated photos.
+The [verification report](docs/verification.md) separates simulated tests from physical display checks. Mixed photo and video playback passed in the simulated Windows desktop. Visible video playback on a physical desktop still needs confirmation.
 
 ## Build and launch
 
-Build WallRelay from source with Git and Rust 1.96 or newer. The scripts put executables, app bundles and installers in `dist/`. Both `dist/` and Cargo’s `target/` directory stay out of version control.
-
-Clone the repository and run the commands for your platform from the project root.
+Install Git and Rust 1.96 or newer. Clone the repository, then run the commands for your platform from the project root. Build scripts write executables, app bundles and installers to `dist/`.
 
 ```console
 git clone https://github.com/Prem-Tomar/wall-relay.git
@@ -41,7 +39,7 @@ Install the Rust MSVC toolchain, Visual Studio Build Tools with **Desktop develo
 <details>
 <summary>Build a Windows installer or target Windows 11 ARM64</summary>
 
-Install Inno Setup 7 and run `.\scripts\build-installer.ps1` to create `dist\WallRelay-Setup.exe`. Use `-Compiler` to supply the path to `ISCC.exe` if needed. Run the installer to install WallRelay for the current user with optional shortcuts and startup at sign-in. Uninstalling from Windows Settings leaves your photos and profiles in place.
+Install Inno Setup and run `.\scripts\build-installer.ps1` to create `dist\WallRelay-Setup.exe`. The script looks for Inno Setup 7 or 6. Use `-Compiler` to specify the path to `ISCC.exe` if needed. The installer offers per-user shortcuts and startup at sign-in. Uninstalling from Windows Settings leaves your photos and profiles in place.
 
 For Windows 11 ARM64, add the Visual Studio ARM64 C++ tools and SDK libraries. With the ARM64 linker available, run the following in PowerShell.
 
@@ -81,50 +79,60 @@ Both builds write to `dist/WallRelay.app`. Copy the first bundle elsewhere if yo
 
 ## Set up your displays
 
-Select any screenshot to open it at full size.
+[Wallpapers](#give-each-screen-its-own-wallpaper) · [Videos](#play-videos-and-mixed-folders) · [Collages](#make-a-collage) · [Transitions](#choose-image-fit-and-transitions) · [Display modes](#choose-a-display-and-mode) · [Arrangement](#arrange-and-rotate-screens) · [Profiles](#save-a-setup-for-later)
+
+The screenshots use simulated monitors and generated media. Select any image to open it at full size.
 
 ### Give each screen its own wallpaper
 
-1. Click **Identify** to show a number on each monitor for four seconds. Press **Esc** to dismiss the numbers early.
-2. In **Wallpapers**, select a screen on the map. Choose **Single** → **Choose photo or video…** for a fixed photo or looping video, or **Slideshow** → **Add folder** for a rotating collection.
-3. Set the **Photo interval** and **Shuffle** for that screen. Click a thumbnail to show it immediately. The arrows and pause button control only the selected screen.
-4. Select another screen and repeat. You can use the same folder on a portrait and a landscape monitor. Each screen shows photos and videos that match its orientation.
+Click **Identify** to show a number on each monitor for four seconds. Press **Esc** to dismiss the numbers early. In **Wallpapers**, select a screen on the map, then choose a mode.
+
+| Mode | Start with | What happens |
+| --- | --- | --- |
+| **Single** | **Choose photo or video…** | A photo stays in place or a muted video loops. |
+| **Slideshow** | **Add folder** | Photos follow **Photo interval**. Each video plays to the end before the next item starts. |
+| **Collage** | **Add folder…** or **Change folder…** | Arrange photos yourself or let WallRelay pick a new group at each interval. |
 
 | Single wallpaper | Portrait slideshow |
 | --- | --- |
-| [![Single mode with Horizon-08.jpg selected for the vertical display](docs/single.png)](docs/single.png) | [![Slideshow mode showing six portrait images, a 30-minute interval and Shuffle enabled](docs/portrait.png)](docs/portrait.png) |
-| Keep one photo on display 2 while the other screens continue playing. | Switch the same screen to a shuffled slideshow. Use the bottom controls to go back, pause or skip ahead. |
+| [![Single mode with Horizon-08.jpg selected for the vertical display](docs/single.png)](docs/single.png) | [![Slideshow with six portrait images, a 30-minute interval and Shuffle off](docs/portrait.png)](docs/portrait.png) |
+| Click a thumbnail to show it immediately on the selected display. | Use the arrows and pause button to control just this screen. |
 
-WallRelay scans subfolders, skips hidden entries and accounts for EXIF rotation. Square images match square screens. Removing a folder from WallRelay leaves the files on disk.
+You can share a folder between a portrait and a landscape display. Each slideshow uses only the files that match its screen orientation, accounting for EXIF rotation. Square images match square screens. WallRelay scans subfolders and skips hidden entries. Removing a folder leaves its files on disk.
 
 WallRelay keeps library previews at up to 800 pixels on the longest side. Still wallpapers use the original files on the desktop.
 
 ### Play videos and mixed folders
 
-Choose **Slideshow** → **Add folder** to mix photos and videos in the same folder. A play badge marks videos. Photos stay for the selected interval. Each video plays once and advances when it ends. Leave **Shuffle** off to play in path order and return to the first file after the last one. A single clip loops when it is the only matching file.
+With **Shuffle** off, WallRelay plays files in path order and starts again after the last file. For example, a folder containing `A.jpg`, `B.mp4` and `C.jpg` shows the first photo, plays the entire clip, then shows the last photo. If the clip is the only matching file, it loops.
 
-Choose **Single** → **Choose photo or video…** to loop a video on the selected display. Use the pause button to freeze a frame and the play button to resume. Videos are muted. Keep WallRelay running in the tray or menu bar. Quitting removes its video layer and reveals the underlying system wallpaper.
+A play badge marks video thumbnails. Pause to freeze a frame and press play to resume. Keep WallRelay running in the tray or menu bar for video playback. Quitting reveals the underlying system wallpaper.
 
-WallRelay uses system decoders. Try an H.264 MP4 first. It also scans M4V, MOV, AVI, WMV, MKV and WebM files where supported by the installed codecs. The video layer is limited to 1,920 pixels on the longer side and scaled to the monitor. Windows Span applies to still images. Videos use Fill on their assigned display when Span is selected.
+WallRelay uses system decoders for MP4, M4V, MOV, AVI, WMV, MKV and WebM. Support depends on the installed codecs. WallRelay limits video frames to 1,920 pixels on the longer side and scales them to the monitor.
+
+| Mixed slideshow | Transition preview |
+| --- | --- |
+| [![A paused MP4 between two photos in the Mixed Media folder](docs/mixed.png)](docs/mixed.png) | [![Card shuffle preview set to 1.5 seconds with Replay and Done controls](docs/transition.png)](docs/transition.png) |
+| The selected clip plays once between two photos, even with a 30-minute photo interval. | Choose **Preview** to try an effect without changing the desktop. Select **Replay** to watch it again. |
 
 ### Make a collage
 
-1. In **Wallpapers**, select a display and click **Collage**. Choose **Add folder…** or **Change folder…**. WallRelay starts with the first slideshow folder if you have one. Portrait and landscape photos can share a collage. Collages ignore videos in mixed folders.
-2. With five or more readable photos, WallRelay suggests a layout. **Do it for me** tries a new group of 5–9 photos and arranges them to reduce cropping. Adjust **Spacing** and choose **Apply collage** to start the automatic slideshow.
-3. To keep a specific composition, click thumbnails to add or remove photos, drag a photo to move it, or select it and drag its blue corner to resize it. Any of those edits switches the draft to **Fixed layout**. **Auto-align** arranges just your selection and keeps it fixed. **Undo** reverses the last edit.
-4. Choose **Apply collage** to save the photos and positions for that display. **Cancel** discards the draft. To restart automatic changes, choose **Edit collage…** → **Do it for me** → **Apply collage**.
+Select **Collage** on the display you want to change. WallRelay starts with the first slideshow folder if you have one. A collage can mix portrait and landscape photos. It skips videos.
+
+- **Automatic slideshow** needs at least five readable photos. Choose **Do it for me** to arrange a group of 5–9 photos, adjust **Spacing**, then click **Apply collage**. Set **Change every** or click **Next batch** to advance immediately.
+- **Fixed layout** starts when you add, remove, move or resize a photo. Click thumbnails to change the selection. Drag a photo to move it or drag its blue corner to resize it. **Auto-align** arranges only your selection. Choose **Apply collage** to keep it fixed, even when you skip ahead on other screens.
 
 | Choose and position photos | Automatic slideshow |
 | --- | --- |
 | [![Collage editor with selected photos and spacing controls](docs/collage.png)](docs/collage.png) | [![Automatic collage with interval, pause and next batch controls](docs/automatic.png)](docs/automatic.png) |
 
-In automatic mode, set **Change every** or click **Next batch**. WallRelay prepares the next collage in the background. **Card shuffle** gathers the current photos into a stack and deals the next group onto the same screen. With only five photos, the same photos move to different positions. Fixed layouts ignore slideshow timers and skip commands. WallRelay writes a separate PNG for each rendered collage and leaves your source files intact.
+**Undo** reverses the last edit. **Cancel** discards the draft. To resume automatic changes, choose **Edit collage…** → **Do it for me** → **Apply collage**. WallRelay saves each rendered collage as a separate PNG and leaves the originals intact.
 
 ### Choose image fit and transitions
 
-**Image fit** offers Fill, Fit, Stretch and Center. Fill crops the edges to preserve proportions. Fit keeps the whole photo visible. Windows also offers Tile and Span and shares the fit setting across displays. On macOS, choose it for each screen. Changing photos preserves your choice.
+Choose **Fill** to cover the screen and crop the edges, or **Fit** to keep the whole photo visible. **Stretch** and **Center** are also available. On macOS, each screen has its own setting. Windows shares the setting across displays and also offers **Tile** and **Span**. With **Span**, still images span the desktop and videos use **Fill** on their assigned display.
 
-Use **Transition** and **Duration** to choose from 46 options, including Instant, Random, Card shuffle, fades, wipes, blinds, mosaics and ripples. Durations range from 0.3 to 5 seconds. Click **Preview** or **Replay** to see the effect without changing your wallpaper. Each display remembers separate choices for collages and regular wallpapers.
+Choose one of 46 **Transition** options and set **Duration** from 0.3 to 5 seconds for animated effects. Try **Card shuffle** to gather the current photos into a stack and deal the next group. Each display remembers separate choices for collages and regular wallpapers.
 
 Desktop animations respect system motion settings. When the desktop cannot show the animation layer, including Windows Span mode, the system handles the wallpaper change directly.
 
@@ -182,6 +190,8 @@ On Windows, hiding the taskbar button sends the window to the tray when minimize
 | --- | --- |
 | **Apply changes** is dimmed | Selecting a monitor alone leaves the layout unchanged. Make an edit, snap any disconnected screens to a free edge and choose **Done** in Arrange. |
 | A folder looks empty | Check the screen orientation and file access. JPEG, PNG, HEIC, HEIF, TIFF, BMP and WebP support depends on the operating system and installed codecs. |
+| A video is missing or stops playing | Try an H.264 MP4 that matches the screen orientation. If the desktop video layer disappears, select the clip again. Videos play without sound. |
+| **Do it for me** is dimmed | Choose a folder with at least five readable photos. Videos do not count toward the minimum. |
 | A slideshow stops after closing the window | Enable **Close to system tray** on Windows or **Keep running in menu bar** on macOS. |
 | The window renders incorrectly | Enable **Use software rendering after restart** in Settings. If the window cannot open, quit WallRelay and run the executable with `--software` as shown below. |
 | Brightness or HDR controls are unavailable | Windows shows HDR status where available. Both features are read-only. **Read external brightness** queries a single independent external monitor on demand. Some monitors, docks and cables prevent a reading. |
@@ -210,7 +220,11 @@ Settings and profiles are stored under the current user account.
 
 Run `cargo test --locked` for Rust tests. For the full regression suite, run `python scripts/regression.py` with Python 3 in a graphical session. Use `python3` if that is the Python 3 command on your system. Add `--unit-only` to skip the graphical checks.
 
-The desktop tests generate twelve 8K JPEGs and exercise software and GPU rendering with simulated screens. They leave live wallpapers, display modes and login settings unchanged. The runner writes logs, `summary.txt` and `report.json` to `target/regression/`. Screenshots go to `target/ui-test/`.
+The desktop tests generate twelve 8K JPEGs and exercise software and GPU rendering with simulated screens. They leave live wallpapers, display modes and login settings unchanged.
+
+To include video decoding and mixed slideshow checks, put **FFmpeg** with `libx264` support on your `PATH` before running the suite. The scripts use it to generate a one-second test clip. Without FFmpeg, they skip those checks. The app itself uses native playback.
+
+The runner writes logs, `summary.txt` and `report.json` to `target/regression/`. Screenshots go to `target/ui-test/`.
 
 To run only the desktop checks, use `.\scripts\test-windows.ps1` on Windows or `./scripts/test-desktop.sh` on macOS. See the [hardware checklist](docs/verification.md#native-hardware-checklist) for tests that require physical displays.
 
