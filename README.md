@@ -2,9 +2,9 @@
 
 Arrange your monitors, choose a wallpaper or slideshow for each screen, and save the whole setup as a profile. Keep a fixed photo on your laptop while a portrait monitor cycles through a folder of photos. When you reconnect your dock, WallRelay can offer to restore that layout.
 
-[Build on Windows](#windows) · [Build on macOS](#macos) · [Set up your displays](#set-up-your-displays) · [Troubleshooting](#troubleshooting) · [Roadmap](https://github.com/Prem-Tomar/wall-relay/issues/29)
+[Windows](#windows) · [macOS](#macos) · [Feature tour](#set-up-your-displays) · [Profiles](#save-a-setup-for-later) · [Shortcuts](#background-playback-and-shortcuts) · [Troubleshooting](#troubleshooting) · [Roadmap](https://github.com/Prem-Tomar/wall-relay/issues/29)
 
-![Wallpapers tab with a laptop, a landscape monitor running a slideshow and a portrait monitor](docs/wallrelay.png)
+[![Wallpapers tab with a laptop, a landscape monitor running a slideshow and a portrait monitor](docs/wallrelay.png)](docs/wallrelay.png)
 
 ## Platform support
 
@@ -81,6 +81,8 @@ Both builds write to `dist/WallRelay.app`. Copy the first bundle elsewhere if yo
 
 ## Set up your displays
 
+Select any screenshot to open it at full size.
+
 ### Give each screen its own wallpaper
 
 1. Click **Identify** to show a number on each monitor for four seconds. Press **Esc** to dismiss the numbers early.
@@ -88,24 +90,43 @@ Both builds write to `dist/WallRelay.app`. Copy the first bundle elsewhere if yo
 3. Set the interval and **Shuffle** for that screen. Click a thumbnail to show it immediately. The arrows and pause button control only the selected screen.
 4. Select another screen and repeat. You can use the same folder on a portrait and a landscape monitor. Each screen shows only matching images.
 
+| Single wallpaper | Portrait slideshow |
+| --- | --- |
+| [![Single mode with Horizon-08.jpg selected for the vertical display](docs/single.png)](docs/single.png) | [![Slideshow mode showing six portrait images, a 30-minute interval and Shuffle enabled](docs/portrait.png)](docs/portrait.png) |
+| Keep one photo on display 2 while the other screens continue playing. | Switch the same screen to a shuffled slideshow. Use the bottom controls to go back, pause or skip ahead. |
+
 WallRelay scans subfolders, skips hidden entries and accounts for EXIF rotation. Square images match square screens. Removing a folder from WallRelay leaves the files on disk.
 
 WallRelay keeps visible previews at up to 800 pixels on the longest side and sends the original file to the desktop. **Fill** crops the edges to preserve proportions. On Windows, applying a wallpaper sets the system-wide fit to **Fill** for every monitor. Each extended screen can still show a different photo.
 
+### Choose a display and mode
+
+| Resolution and refresh rate | Monitor map and main display |
+| --- | --- |
+| [![Display 2 set to a portrait resolution of 4320 × 7680 at 120 Hz](docs/displays.png)](docs/displays.png) | [![Four-screen map with display 4 above the laptop marked Main](docs/stacked.png)](docs/stacked.png) |
+| In **Displays**, choose a screen and pick a supported resolution and refresh rate. | Use **Identify** to match the numbers to your desk. Select a screen and choose **Make main display** to move the main role. |
+
+### Arrange and rotate screens
+
+| Snap screens together | Rotate a monitor on Windows |
+| --- | --- |
+| [![Arrange displays editor with display 2 aligned to the right of display 1 and controls for nudging or undoing a move](docs/arrange.png)](docs/arrange.png) | [![Windows rotation draft showing display 2 turned 90 degrees to 2160 × 3840](docs/rotation.png)](docs/rotation.png) |
+| In **Arrange displays…**, drag a screen to a free edge or choose its neighbor, side and alignment. Use the arrows for fine adjustments. | Choose **Rotation** and check the new shape on the map. Here, display 2 turns upright while the other three stay in landscape. |
+
+In Arrange, the blue outline shows where the screen will land. Choose **Done** to return to your draft or **Cancel** to discard the arrangement.
+
+On supported Windows displays, use the **Desktop** menu to mirror a source screen and share its wallpaper. Choose **Extend desktop** to resume independent playback. Use Windows Display Settings for scaling and macOS System Settings for rotation and mirroring.
+
 ### Preview a layout
 
-| Displays | Profiles |
-| --- | --- |
-| [![Portrait monitor selected with resolution, refresh rate and rotation controls](docs/displays.png)](docs/displays.png) | [![Work profile preview with three screens and reconnect preferences](docs/profiles.png)](docs/profiles.png) |
-
-1. In **Displays**, select a monitor. Choose a supported resolution and refresh rate, or select **Make main display**.
-2. Open **Arrange displays…**. Drag a screen to a free edge or choose its neighbor, side and alignment. The blue outline shows where it will land. Use the arrows for fine adjustments.
-3. Choose **Done** to return to your draft or **Cancel** to discard the arrangement.
-4. Click **Preview changes** and check that you can see each screen and move the pointer between them.
+Click **Preview changes** and check that you can see each screen and move the pointer between them.
 
 > Select **Keep changes** within **15 seconds** to save the layout. Choose **Revert** or let the countdown expire to return to the previous layout.
 
-On Windows, you can preview rotation and mirroring where supported. Mirrored screens share the source wallpaper. Extend the desktop again to resume independent playback. Use Windows Display Settings for scaling and macOS System Settings for rotation and mirroring.
+| Confirm or revert | Save a profile and restore it on reconnect |
+| --- | --- |
+| [![Confirmation dialog over the rotated layout with a 15-second countdown and Revert and Keep changes buttons](docs/rotation-confirm.png)](docs/rotation-confirm.png) | [![Work profile preview with three screens, a list of display changes and the reconnect option](docs/profiles.png)](docs/profiles.png) |
+| If a screen goes blank, let the timer run out. | Review changed or missing displays before you apply a saved setup. |
 
 ### Save a setup for later
 
@@ -117,9 +138,14 @@ Enable **Restore on matching display reconnect** to get a confirmation prompt wh
 
 By default, closing the window leaves slideshows running. Use the Windows system tray or macOS menu bar to reopen WallRelay, control all slideshows or choose **Quit**. Quitting also releases keyboard shortcuts.
 
-- In **Settings** → **Keyboard shortcuts…**, assign a key combination to identify displays, control one or all slideshows, or preview a profile.
-- On Windows, Settings also controls taskbar visibility and minimize behavior. Hiding the taskbar button sends the window to the tray when minimized.
-- Startup at sign-in is optional. Put the app in its permanent location before enabling it. If you move the app, disable startup first and enable it again from the new location.
+| Startup, tray and rendering | Keyboard shortcuts |
+| --- | --- |
+| [![Windows Settings with Close to system tray enabled, startup disabled and GPU rendering active](docs/settings.png)](docs/settings.png) | [![Keyboard shortcuts dialog with Ctrl + Alt + I assigned to Identify displays](docs/shortcuts.png)](docs/shortcuts.png) |
+| Open **Settings** to choose startup and window behavior, check the active renderer or switch to software after a restart. | Open **Keyboard shortcuts…**, choose an action and target, then select a combination and click **Assign**. Here, Ctrl + Alt + I identifies displays. |
+
+Shortcuts can control one or all slideshows or preview a profile. Use **Clear selected** to remove one binding or **Reset all** to clear every shortcut.
+
+On Windows, hiding the taskbar button sends the window to the tray when minimized. Startup at sign-in is optional. Put the app in its permanent location before enabling it. If you move the app, disable startup first and enable it again from the new location.
 
 ## Troubleshooting
 
