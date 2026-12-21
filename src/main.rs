@@ -1,12 +1,18 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "ui-test")),
+    windows_subsystem = "windows"
+)]
+
 mod app;
 mod library;
-mod mac;
+#[cfg_attr(target_os = "macos", path = "mac.rs")]
+#[cfg_attr(windows, path = "win/mod.rs")]
+mod platform;
 mod playback;
 
 use std::{
     env,
     fs::{self, File},
-    os::unix::process::CommandExt,
     path::PathBuf,
     process::Command,
 };
@@ -16,17 +22,30 @@ slint::slint! {
     export { WallRelay, Monitor, Tile } from "ui/main.slint";
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let result = start();
+    #[cfg(all(windows, not(debug_assertions), not(feature = "ui-test")))]
+    if let Err(error) = &result {
+        platform::show_error(&error.to_string());
+    }
+    result
+}
+
+fn start() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let background = args.iter().any(|a| a == "--background");
-    let software = args.iter().any(|a| a == "--software") || !mac::gpu();
+    let software = args.iter().any(|a| a == "--software") || !platform::gpu();
     if args.iter().any(|a| a == "--verify") {
         #[cfg(feature = "ui-test")]
         return app::verify(software);
         #[cfg(not(feature = "ui-test"))]
         return Err("Run with cargo run --features ui-test -- --verify".into());
     }
-    let home = PathBuf::from(env::var_os("HOME").ok_or("Missing home directory")?);
-    let dir = home.join("Library/Application Support/WallRelay");
+    #[cfg(target_os = "macos")]
+    let dir = PathBuf::from(env::var_os("HOME").ok_or("Missing home directory")?)
+        .join("Library/Application Support/WallRelay");
+    #[cfg(windows)]
+    let dir =
+        PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?).join("WallRelay");
     fs::create_dir_all(&dir)?;
     let lock = File::options()
         .create(true)
@@ -37,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => {
             if !background {
-                mac::reopen();
+                platform::reopen();
             }
             return Ok(());
         }
@@ -57,11 +76,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         eprintln!("GPU window failed ({e}), retrying in software.");
         drop(lock);
-        return Err(Command::new(env::current_exe()?)
-            .args(args)
-            .arg("--software")
-            .exec()
-            .into());
+        let mut retry = Command::new(env::current_exe()?);
+        retry.args(args).arg("--software");
+        #[cfg(target_os = "macos")]
+        return Err(std::os::unix::process::CommandExt::exec(&mut retry).into());
+        #[cfg(windows)]
+        retry.spawn()?;
     }
     Ok(())
 }

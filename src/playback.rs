@@ -75,7 +75,7 @@ impl Playback {
             ));
         }
         if !preview {
-            crate::mac::apply(&screen.key, path)?;
+            crate::platform::apply(&screen.key, path)?;
         }
         if forward
             && let Some(old) = &p.current

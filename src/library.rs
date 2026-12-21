@@ -1,4 +1,4 @@
-use crate::mac;
+use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -74,7 +74,7 @@ impl Profile {
         let step = if !forward {
             total - 1
         } else if self.shuffle && total > 1 {
-            1 + mac::random(total - 1)
+            1 + platform::random(total - 1)
         } else {
             1
         };
@@ -117,7 +117,7 @@ pub struct Photo {
 }
 impl Photo {
     pub fn read(path: &Path) -> Option<Self> {
-        let (width, height) = mac::dimensions(path)?;
+        let (width, height) = platform::dimensions(path)?;
         Some(Self {
             path: path.into(),
             width,
@@ -131,6 +131,24 @@ pub struct Scan {
     pub unreadable: usize,
 }
 
+fn visible(entry: &walkdir::DirEntry) -> bool {
+    if entry.depth() == 0 {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN_OR_SYSTEM: u32 = 0x02 | 0x04;
+        if entry
+            .metadata()
+            .is_ok_and(|m| m.file_attributes() & HIDDEN_OR_SYSTEM != 0)
+        {
+            return false;
+        }
+    }
+    !entry.file_name().to_string_lossy().starts_with('.')
+}
+
 pub fn scan(profiles: Vec<(Display, Profile)>, cancel: impl Fn() -> bool) -> Option<Scan> {
     let mut unreadable = 0;
     let mut sources = BTreeMap::<PathBuf, Vec<Photo>>::new();
@@ -141,9 +159,7 @@ pub fn scan(profiles: Vec<(Display, Profile)>, cancel: impl Fn() -> bool) -> Opt
         for folder in p.folders {
             if !sources.contains_key(&folder) {
                 let mut images = Vec::new();
-                for entry in WalkDir::new(&folder).into_iter().filter_entry(|e| {
-                    e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')
-                }) {
+                for entry in WalkDir::new(&folder).into_iter().filter_entry(visible) {
                     if cancel() {
                         return None;
                     }
@@ -248,7 +264,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "wallrelay-{}-{}",
             std::process::id(),
-            mac::random(1 << 30)
+            platform::random(1 << 30)
         ));
         fs::create_dir(&dir).unwrap();
         dir
@@ -323,8 +339,8 @@ mod tests {
         fs::write(&wide, tiff(1)).unwrap();
         fs::write(&tall, tiff(6)).unwrap();
         fs::write(dir.join("bad.png"), b"invalid").unwrap();
-        assert_eq!(mac::dimensions(&tall), Some((2, 4)));
-        let bitmap = mac::thumb(&tall).unwrap();
+        assert_eq!(platform::dimensions(&tall), Some((2, 4)));
+        let bitmap = platform::thumb(&tall).unwrap();
         assert!(bitmap.w < bitmap.h);
         let p = Profile {
             folders: vec![dir.clone(), nested],
@@ -341,6 +357,33 @@ mod tests {
         assert_eq!(result.files["test"][0].path, wide);
         assert_eq!(result.files["vertical"].len(), 1);
         assert_eq!(result.files["vertical"][0].path, tall);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_scan_skips_hidden_files_and_preserves_unicode_paths() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_folder();
+        let visible = dir.join("空 और सूरज.tif");
+        fs::write(&visible, tiff(1)).unwrap();
+        let hidden = dir.join("hidden.tif");
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .attributes(0x02)
+            .open(&hidden)
+            .unwrap();
+        fs::write(&hidden, tiff(1)).unwrap();
+        let profile = Profile {
+            folders: vec![dir.clone()],
+            ..Default::default()
+        };
+        let result = scan(vec![(landscape(), profile)], || false).unwrap();
+        assert_eq!(result.unreadable, 0);
+        assert_eq!(result.files["test"].len(), 1);
+        assert_eq!(result.files["test"][0].path, visible);
+        assert_eq!(platform::thumb(&visible).unwrap().rgba.len(), 4 * 2 * 4);
         fs::remove_dir_all(dir).unwrap();
     }
 }

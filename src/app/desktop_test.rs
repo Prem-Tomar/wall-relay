@@ -24,10 +24,15 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
         .backend_name("winit".into())
         .renderer_name(renderer.into())
         .select()?;
-    mac::install(true);
-    for d in mac::displays()? {
+    let _session = platform::install(true)?;
+    let mut keys = BTreeSet::new();
+    for d in platform::displays()? {
+        if d.key.is_empty() || !keys.insert(d.key.clone()) || d.width == 0 || d.height == 0 {
+            return Err("Invalid display ID or dimensions".into());
+        }
         println!(
-            "Attached display: {} × {} ({})",
+            "Attached display: {} · {} × {} ({})",
+            d.name,
             d.width,
             d.height,
             d.orientation()
@@ -35,17 +40,9 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
     }
     let mut app = App {
         screens: vec![
-            screen("Studio Display", 0., 2560., 1440., 7680, 4320, false),
+            screen("Main display", 0., 2560., 1440., 7680, 4320, false),
             screen("Vertical display", 2560., 1080., 1920., 4320, 7680, false),
-            screen(
-                "Built-in Retina Display",
-                -1792.,
-                1792.,
-                1120.,
-                3584,
-                2240,
-                true,
-            ),
+            screen("Built-in display", -1792., 1792., 1120., 3584, 2240, true),
         ],
         ..Default::default()
     };
@@ -58,7 +55,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
         p.folders.push(folder.clone());
     }
     app.connect();
-    mac::background();
+    platform::background();
     APP.set(Some(app));
     // Start with no windows, just like a login launch, then open from the menu.
     Timer::single_shot(Duration::from_millis(250), || super::wr_event(1));

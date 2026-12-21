@@ -7,7 +7,7 @@ pub use desktop_test::verify;
 use crate::{
     WallRelay,
     library::{self, Config, Display, Scan},
-    mac,
+    platform,
     playback::Playback,
 };
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -37,7 +37,7 @@ fn with_app(f: impl FnOnce(&mut App)) {
     });
 }
 
-// Native callbacks are posted, never dispatched while AppKit owns a modal run loop.
+// Post native callbacks to avoid reentrancy from modal dialogs and menus.
 #[unsafe(no_mangle)]
 pub extern "C" fn wr_event(event: i32) {
     let _ = slint::invoke_from_event_loop(move || with_app(|app| app.event(event)));
@@ -62,6 +62,7 @@ struct App {
     players: HashMap<String, Playback>,
     clock: Timer,
     reconnect: Timer,
+    folder_changes: Timer,
     scan: Generation,
     scanning: bool,
     restore: bool,
@@ -83,13 +84,13 @@ pub fn run(
         path,
         ..Default::default()
     };
-    mac::install(app.path.is_none());
-    app.login = app.path.is_some() && mac::login();
+    let _session = platform::install(app.path.is_none())?;
+    app.login = app.path.is_some() && platform::login();
     app.enumerate();
     if !background {
         app.open()?;
     } else {
-        mac::background();
+        platform::background();
     }
     APP.set(Some(app));
     let result = slint::run_event_loop_until_quit();
@@ -103,8 +104,8 @@ impl App {
             let ui = WallRelay::new()?;
             ui.on_action(|name, index| {
                 let paths = match name.as_str() {
-                    "add" => mac::pick(true),
-                    "choose" => mac::pick(false),
+                    "add" => platform::pick(true),
+                    "choose" => platform::pick(false),
                     _ => vec![],
                 };
                 with_app(|app| app.action(name.as_str(), index, paths));
@@ -116,8 +117,9 @@ impl App {
             self.ui = Some(ui);
         }
         self.render();
-        self.ui.as_ref().unwrap().show()?;
-        mac::activate();
+        let ui = self.ui.as_ref().unwrap();
+        ui.show()?;
+        platform::activate(ui.window());
         Ok(())
     }
 
@@ -147,14 +149,20 @@ impl App {
                 .start(TimerMode::SingleShot, Duration::from_millis(500), || {
                     with_app(App::enumerate)
                 }),
-            6 => self.rescan(false),
+            // A single folder import can produce hundreds of native events.
+            6 => {
+                self.folder_changes
+                    .start(TimerMode::SingleShot, Duration::from_millis(400), || {
+                        with_app(|app| app.rescan(false))
+                    })
+            }
             7 => self.render(),
             8 if self.config.quit_on_close => {
                 let _ = slint::quit_event_loop();
             }
             8 => {
                 self.ui.take();
-                mac::background();
+                platform::background();
                 self.previews.clear();
             }
             _ => {}
@@ -162,7 +170,7 @@ impl App {
     }
 
     fn enumerate(&mut self) {
-        match mac::displays() {
+        match platform::displays() {
             Ok(screens) => self.screens = screens,
             Err(e) => {
                 self.notice = e;
@@ -207,7 +215,7 @@ impl App {
                 .iter()
                 .flat_map(|(_, p)| p.folders.iter().cloned())
                 .collect();
-            mac::watch(&folders.into_iter().collect::<Vec<_>>());
+            platform::watch(&folders.into_iter().collect::<Vec<_>>());
         }
         if !sources_changed {
             self.previews.clear();
@@ -304,7 +312,7 @@ impl App {
             );
         }
         let (active, paused) = self.slideshows();
-        mac::menu(paused, !active.is_empty());
+        platform::menu(paused, !active.is_empty());
         if let Some(path) = &self.path
             && let Err(e) = self.config.save(path)
         {
@@ -339,10 +347,10 @@ impl App {
             "login" => {
                 if self.path.is_none() {
                     self.notice = "Login settings are disabled in preview mode.".into();
-                } else if let Err(e) = mac::set_login(!self.login) {
+                } else if let Err(e) = platform::set_login(!self.login) {
                     self.notice = e;
                 } else {
-                    self.login = mac::login();
+                    self.login = platform::login();
                 }
             }
             "monitor" => {

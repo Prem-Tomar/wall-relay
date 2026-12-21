@@ -1,6 +1,6 @@
 # Contributing to WallRelay
 
-We welcome pull requests for bug fixes, features, tests and documentation. The first release targets Intel Macs. For a larger change such as a new platform backend, consider [opening an issue](https://github.com/Prem-Tomar/wall-relay/issues) first to discuss the design.
+We welcome pull requests for bug fixes, features, tests and documentation on Windows and macOS. For a larger change such as a new platform backend, consider [opening an issue](https://github.com/Prem-Tomar/wall-relay/issues) first to discuss the design.
 
 1. [Fork WallRelay](https://github.com/Prem-Tomar/wall-relay/fork) and clone your fork.
 2. Create a branch from the latest `main`. Keep each commit small and focused.
@@ -9,7 +9,7 @@ We welcome pull requests for bug fixes, features, tests and documentation. The f
 
 ## Testing your change
 
-For Rust changes, run these checks on macOS.
+For Rust changes, run these checks on the affected platforms.
 
 ```sh
 cargo fmt --all -- --check
@@ -17,7 +17,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-For display, image or interface changes, run `./scripts/test-desktop.sh` in a Mac graphical session. It uses generated 8K wallpapers and simulated displays. Include a screenshot for visible changes and mention which checks used physical displays. Remove personal paths and private images from screenshots and logs.
+For display, image or interface changes, run `.\scripts\test-windows.ps1` on Windows or `./scripts/test-desktop.sh` on macOS in a graphical session. Both scripts use generated 8K wallpapers and simulated displays. Include a screenshot for visible changes and mention which checks used physical displays. Remove personal paths and private images from screenshots and logs.
 
 If you couldn't run a check, mention it in the pull request so reviewers know what still needs testing. For documentation changes, checking the text and links is enough.
 

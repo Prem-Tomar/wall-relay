@@ -1,5 +1,5 @@
 use super::{App, Generation, INTERVALS, PAGE_SIZE, with_app};
-use crate::{Monitor, Tile, mac};
+use crate::{Monitor, Tile, platform};
 use slint::{Image, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 use std::{
     collections::HashMap,
@@ -51,7 +51,7 @@ impl Previews {
                 if cancelled() {
                     return;
                 }
-                let pixels = mac::thumb(&path);
+                let pixels = platform::thumb(&path);
                 drop(guard);
                 let stale = cancelled.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -90,7 +90,7 @@ fn filename(path: &Path) -> SharedString {
 impl App {
     pub(super) fn render(&mut self) {
         let Some(ui) = &self.ui else { return };
-        ui.set_dark(mac::dark());
+        ui.set_dark(platform::dark());
         ui.set_login(self.login);
         ui.set_background_mode(!self.config.quit_on_close);
         ui.set_notice(self.notice.as_str().into());

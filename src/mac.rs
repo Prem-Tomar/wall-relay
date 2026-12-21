@@ -91,14 +91,16 @@ pub fn gpu() -> bool {
 pub fn reopen() {
     unsafe { wr_reopen() }
 }
-pub fn activate() {
+pub fn activate(_: &slint::Window) {
     unsafe { wr_activate() }
 }
 pub fn background() {
     unsafe { wr_background() }
 }
-pub fn install(test: bool) {
+pub struct Session;
+pub fn install(test: bool) -> Result<Session, String> {
     unsafe { wr_install(test) }
+    Ok(Session)
 }
 pub fn menu(paused: bool, enabled: bool) {
     unsafe { wr_update_menu(paused, enabled) }

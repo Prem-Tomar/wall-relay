@@ -172,7 +172,7 @@ export component WallRelay inherits Window {
             Head {x:24px;y:21px;height:26px;text:"Settings";}
             Toggle {x:24px;y:56px;width:310px;label:"Open at login";checked:root.login;toggled=>{root.action("login",0);}}
             Rectangle {x:24px;y:101px;height:1px;width:310px;background:Look.line;}
-            Toggle {x:24px;y:102px;width:310px;label:"Keep running in menu bar";checked:root.background-mode;toggled=>{root.action("background",0);}}
+            Toggle {x:24px;y:102px;width:310px;label:"Keep running in background";checked:root.background-mode;toggled=>{root.action("background",0);}}
             Hint {x:24px;y:166px;height:40px;text:"WallRelay 0.1.0 · GPL-3.0";}
             Action {x:256px;y:171px;width:78px;label:"Done";accent:true;pressed=>{root.prefs=false;}}
         }

@@ -1,0 +1,246 @@
+//! Windows shell integration. COM interfaces stay on their creating thread.
+mod imaging;
+mod monitors;
+mod tray;
+pub use imaging::{dimensions, thumb};
+pub use tray::{install, menu, reopen};
+
+use crate::{app::wr_event, library::Display};
+use notify::{RecursiveMode, Watcher};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+};
+use windows::{
+    Win32::{
+        Foundation::HWND,
+        System::Com::*,
+        UI::{Input::KeyboardAndMouse::GetActiveWindow, Shell::*, WindowsAndMessaging::*},
+    },
+    core::{HSTRING, PWSTR, Result, w},
+};
+use windows_registry::CURRENT_USER;
+
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+
+thread_local! {
+    // The UI, scanner and preview threads each need their own COM initialization.
+    static COM: Result<Apartment> = unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map(|_| Apartment)
+    };
+    static WATCHER: RefCell<Option<notify::RecommendedWatcher>> = const { RefCell::new(None) };
+}
+
+fn init_com() -> Result<()> {
+    COM.with(|state| state.as_ref().map(|_| ()).map_err(Clone::clone))
+}
+
+// Shell getters transfer ownership of a task-allocated, null-terminated string.
+unsafe fn take_string(value: PWSTR) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let text = String::from_utf16_lossy(value.as_wide());
+        CoTaskMemFree(Some(value.0.cast()));
+        text
+    }
+}
+
+fn desktop() -> Result<IDesktopWallpaper> {
+    init_com()?;
+    unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
+}
+
+pub fn displays() -> std::result::Result<Vec<Display>, String> {
+    enumerate().map_err(|e| format!("Reading displays: {e}"))
+}
+
+fn enumerate() -> Result<Vec<Display>> {
+    let desktop = desktop()?;
+    let mut names = monitors::names().unwrap_or_default();
+    let mut screens = Vec::new();
+    unsafe {
+        for i in 0..desktop.GetMonitorDevicePathCount()? {
+            let key = take_string(desktop.GetMonitorDevicePathAt(i)?);
+            let id = HSTRING::from(&key);
+            // Windows also lists detached monitors that have a saved wallpaper.
+            let Ok(rect) = desktop.GetMonitorRECT(&id) else {
+                continue;
+            };
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            let wallpaper = desktop
+                .GetWallpaper(&id)
+                .map(|p| take_string(p))
+                .unwrap_or_default();
+            let (mut name, builtin) = names.remove(&key.to_ascii_lowercase()).unwrap_or_default();
+            if name.is_empty() {
+                name = if builtin {
+                    "Built-in display".into()
+                } else {
+                    format!("Display {}", screens.len() + 1)
+                };
+            }
+            screens.push(Display {
+                name,
+                key,
+                x: rect.left as f32,
+                y: rect.top as f32,
+                w: w as f32,
+                h: h as f32,
+                width: w as u32,
+                height: h as u32,
+                builtin,
+                desktop: wallpaper.into(),
+            });
+        }
+    }
+    Ok(screens)
+}
+
+pub fn apply(key: &str, path: &Path) -> std::result::Result<(), String> {
+    let id = HSTRING::from(key);
+    let path = HSTRING::from(path.as_os_str());
+    let set = || -> Result<()> {
+        let desktop = desktop()?;
+        unsafe {
+            let rect = desktop.GetMonitorRECT(&id)?;
+            if rect.left >= rect.right || rect.top >= rect.bottom {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_FAIL,
+                    "Display disconnected.",
+                ));
+            }
+            desktop.SetWallpaper(&id, &path)?;
+            // Wallpaper fit is shared by all monitors on Windows.
+            if desktop.GetPosition()? != DWPOS_FILL {
+                desktop.SetPosition(DWPOS_FILL)?;
+            }
+        }
+        Ok(())
+    };
+    set().map_err(|e| format!("Could not set wallpaper: {e}"))
+}
+
+pub fn pick(folders: bool) -> Vec<PathBuf> {
+    select(folders).unwrap_or_default()
+}
+
+fn select(folders: bool) -> Result<Vec<PathBuf>> {
+    init_com()?;
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let mut flags = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if folders {
+            flags |= FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT;
+        } else {
+            flags |= FOS_FILEMUSTEXIST;
+            dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+                pszName: w!("Images"),
+                pszSpec: w!("*.jpg;*.jpeg;*.png;*.heic;*.heif;*.tif;*.tiff;*.bmp;*.webp"),
+            }])?;
+        }
+        dialog.SetOptions(flags)?;
+        dialog.Show(Some(GetActiveWindow()))?;
+        let items = dialog.GetResults()?;
+        let mut paths = vec![];
+        for i in 0..items.GetCount()? {
+            let file = items.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            paths.push(PathBuf::from(take_string(file)));
+        }
+        Ok(paths)
+    }
+}
+
+pub fn watch(paths: &[PathBuf]) {
+    WATCHER.with_borrow_mut(|slot| {
+        *slot = None;
+        if paths.is_empty() {
+            return;
+        }
+        let Ok(mut watcher) =
+            notify::recommended_watcher(|event: notify::Result<notify::Event>| {
+                if event.is_ok_and(|e| !e.kind.is_access()) {
+                    wr_event(6);
+                }
+            })
+        else {
+            return;
+        };
+        for path in paths {
+            let _ = watcher.watch(path, RecursiveMode::Recursive);
+        }
+        *slot = Some(watcher);
+    });
+}
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+pub fn login() -> bool {
+    CURRENT_USER
+        .open(RUN)
+        .and_then(|k| k.get_string("WallRelay"))
+        .is_ok()
+}
+
+pub fn set_login(active: bool) -> std::result::Result<(), String> {
+    let key = CURRENT_USER.create(RUN).map_err(|e| e.to_string())?;
+    if active {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        key.set_string("WallRelay", format!(r#""{}" --background"#, exe.display()))
+    } else {
+        key.remove_value("WallRelay")
+    }
+    .map_err(|e| format!("Could not change startup setting: {e}"))
+}
+
+pub fn dark() -> bool {
+    CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|k| k.get_u32("AppsUseLightTheme"))
+        .is_ok_and(|v| v == 0)
+}
+
+pub fn activate(window: &slint::Window) {
+    window.set_minimized(false);
+    let handle = window.window_handle();
+    if let Ok(h) = handle.window_handle()
+        && let RawWindowHandle::Win32(win) = h.as_raw()
+    {
+        unsafe {
+            let _ = SetForegroundWindow(HWND(win.hwnd.get() as _));
+        }
+    }
+}
+
+// Hiding the last Slint window already removes the taskbar button.
+pub fn background() {}
+pub fn gpu() -> bool {
+    true
+}
+pub fn random(limit: usize) -> usize {
+    fastrand::usize(..limit)
+}
+
+#[cfg(all(not(debug_assertions), not(feature = "ui-test")))]
+pub fn show_error(message: &str) {
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(message),
+            w!("WallRelay"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
