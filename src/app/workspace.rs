@@ -678,6 +678,7 @@ impl App {
                 layout::validate(&self.editor.draft, &live)?;
             }
         }
+        self.effects.finish_all()?;
         let transaction = if self.path.is_some() && changed {
             let tx = platform::Transaction::begin(&self.editor.draft)?;
             layout::verify_applied(&self.editor.draft, &platform::displays()?)?;

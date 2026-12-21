@@ -153,13 +153,22 @@ bool wr_animations_enabled(void) {
 }
 @end
 
-void *wr_cover(const char *key, const char *path) {
+void wr_cover_show(void *ptr, void *below) {
+    NSWindow *win = (__bridge NSWindow *)ptr;
+    NSWindow *upper = (__bridge NSWindow *)below;
+    if (upper) [win orderWindow:NSWindowBelow relativeTo:upper.windowNumber];
+    else [win orderFront:nil];
+    [win display];
+}
+
+void *wr_cover(const char *key, const char *path, void *below) {
     NSScreen *screen = wallScreen(key);
     if (!screen) return NULL;
     NSURL *url = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen];
     NSImage *photo = nil;
     if (path) {
-        if (![url.path isEqualToString:@(path)]) return NULL;
+        if (below) url = [NSURL fileURLWithPath:@(path)];
+        else if (![url.path isEqualToString:@(path)]) return NULL;
         photo = [[NSImage alloc] initWithContentsOfURL:url];
         if (!photo.isValid) return NULL;
     }
@@ -178,10 +187,7 @@ void *wr_cover(const char *key, const char *path) {
     NSDictionary *opts = [NSWorkspace.sharedWorkspace desktopImageOptionsForScreen:screen];
     view.fillColor = opts[NSWorkspaceDesktopImageFillColorKey] ?: NSColor.blackColor;
     win.contentView = view;
-    if (path) {
-        [win orderFront:nil];
-        [win display];
-    }
+    if (path) wr_cover_show((__bridge void *)win, below);
     return (__bridge_retained void *)win;
 }
 
@@ -201,10 +207,6 @@ void wr_cover_frame(void *ptr, float alpha, const float *points, const int *coun
     }
     view.clip = clip;
     [view display];
-}
-
-void wr_cover_raise(void *ptr) {
-    [(__bridge NSWindow *)ptr orderFront:nil];
 }
 
 bool wr_cards(void *ptr, const uint8_t *pixels, uint32_t w, uint32_t h, int fit) {

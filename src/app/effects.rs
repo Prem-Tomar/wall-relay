@@ -9,11 +9,23 @@ use crate::{
     platform,
 };
 use slint::{ComponentHandle, Image, Model};
-use std::{path::Path, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+// The system still owns the original file while both images are staged.
+// Keep it pinned until the new frame has completely replaced it.
+struct Staged {
+    image: Rc<platform::Cover>,
+    original: PathBuf,
+    path: PathBuf,
+}
 
 #[derive(Default)]
 pub(super) struct Effects {
     active: HashMap<String, Effect>,
+    settling: HashMap<String, (Rc<platform::Cover>, Instant)>,
     timer: Timer,
 }
 
@@ -22,6 +34,7 @@ pub(super) struct Effect {
     duration: Duration,
     style: Transition,
     cover: Option<Rc<platform::Cover>>,
+    staged: Option<Staged>,
     deck: Option<Deck>,
     previous: Image,
     aspect: f32,
@@ -34,6 +47,14 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Effect {
+    pub(super) fn outgoing(&self) -> Option<&platform::Cover> {
+        self.cover.as_deref()
+    }
+
+    pub(super) fn staged(&self) -> bool {
+        self.staged.is_some()
+    }
+
     pub(super) fn prepare(
         screen: &Display,
         path: &Path,
@@ -59,6 +80,19 @@ impl Effect {
         if cover.is_none() && previous.size().width == 0 {
             return None;
         }
+        let staged = if let Some(upper) = &cover
+            && !crate::video::is_video(path)
+        {
+            // If staging fails, fall back to one normal wallpaper change.
+            // Never bring back the old image after the system has switched.
+            Some(Staged {
+                image: Rc::new(upper.stage(screen, path)?),
+                original: screen.desktop.clone(),
+                path: path.to_owned(),
+            })
+        } else {
+            None
+        };
         let style = style.resolve();
         let aspect = screen.width as f32 / screen.height as f32;
         let old = profile.collage.as_ref().filter(|_| profile.collage_enabled);
@@ -77,6 +111,7 @@ impl Effect {
             aspect,
             deck,
             cover,
+            staged,
             previous,
             progress: 0.,
         })
@@ -88,12 +123,30 @@ impl Effects {
         self.active.contains_key(key)
     }
 
+    pub(super) fn destination(&self, key: &str) -> Option<Rc<platform::Cover>> {
+        self.active
+            .get(key)
+            .and_then(|e| e.staged.as_ref())
+            .map(|s| s.image.clone())
+            .or_else(|| self.settling.get(key).map(|(image, _)| image.clone()))
+    }
+
+    pub(super) fn original(&self, key: &str) -> Option<&PathBuf> {
+        Some(&self.active.get(key)?.staged.as_ref()?.original)
+    }
+
     pub(super) fn start(&mut self, key: &str, effect: Option<Effect>) {
-        self.active.remove(key);
+        let previous = self.active.remove(key);
+        self.settling.remove(key);
         if let Some(mut effect) = effect {
-            // Count from the completed OS change, excluding image decoding.
+            // A rapid second selection supersedes the pending system write.
+            if let Some(old) = previous.and_then(|e| e.staged)
+                && let Some(new) = &mut effect.staged
+            {
+                new.original = old.original;
+            }
             if let Some(cover) = &effect.cover {
-                cover.raise();
+                cover.present();
             }
             effect.start = Instant::now();
             self.active.insert(key.to_owned(), effect);
@@ -102,7 +155,10 @@ impl Effects {
                     .start(TimerMode::Repeated, Duration::from_millis(16), || {
                         with_app(|app| {
                             let count = app.effects.active.len();
-                            app.effects.tick(&app.screens, app.ui.as_ref());
+                            if let Err(error) = app.effects.tick(&app.screens, app.ui.as_ref()) {
+                                app.notice = error;
+                                app.render();
+                            }
                             if app.effects.active.len() != count {
                                 app.sync_movies();
                             }
@@ -128,11 +184,43 @@ impl Effects {
         }
     }
 
-    fn tick(&mut self, screens: &[Display], ui: Option<&crate::WallRelay>) {
+    fn finish(&mut self, key: &str) -> Result<(), String> {
+        let Some(effect) = self.active.remove(key) else {
+            return Ok(());
+        };
+        if let Some(staged) = effect.staged {
+            // The outgoing layer must be gone before Explorer can reorder
+            // the desktop. Keep the finished image up while it repaints.
+            drop(effect.cover);
+            staged.image.present();
+            platform::apply(key, &staged.path)?;
+            staged.image.present();
+            self.settling.insert(
+                key.to_owned(),
+                (staged.image, Instant::now() + Duration::from_millis(450)),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_all(&mut self) -> Result<(), String> {
+        let mut result = Ok(());
+        for key in self.active.keys().cloned().collect::<Vec<_>>() {
+            result = result.and(self.finish(&key));
+        }
+        result
+    }
+
+    fn tick(&mut self, screens: &[Display], ui: Option<&crate::WallRelay>) -> Result<(), String> {
         let now = Instant::now();
+        self.settling.retain(|_, (_, until)| now < *until);
+        let mut finished = vec![];
         let tiles = ui.map(|ui| ui.get_monitors());
         for (key, effect) in &mut self.active {
             let t = now.duration_since(effect.start).as_secs_f32() / effect.duration.as_secs_f32();
+            if t >= 1. {
+                finished.push(key.clone());
+            }
             effect.progress = ease(t);
             let frame = effect.style.frame(effect.progress, effect.aspect);
             let cards = effect.deck.as_ref().map(|d| d.frame(t));
@@ -168,10 +256,14 @@ impl Effects {
                 }
             }
         }
-        self.active.retain(|_, effect| effect.progress < 1.);
-        if self.active.is_empty() {
+        let mut result = Ok(());
+        for key in finished {
+            result = result.and(self.finish(&key));
+        }
+        if self.active.is_empty() && self.settling.is_empty() {
             self.timer.stop();
         }
+        result
     }
 }
 
@@ -250,6 +342,7 @@ impl App {
 
     pub(super) fn change_fit(&mut self, key: &str, fit: Fit) -> Result<(), String> {
         if self.path.is_some() {
+            self.effects.finish_all()?;
             platform::set_fit(key, fit)?;
         }
         self.effects = Effects::default();

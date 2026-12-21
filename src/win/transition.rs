@@ -309,11 +309,41 @@ impl Cover {
                 h,
                 desktop.GetBackgroundColor().unwrap_or_default(),
             )?;
-            Self::attach(parent, icons, origin, w, h, bitmap)
+            Self::attach(parent, icons, origin, w, h, bitmap, None)
         }
     }
 
-    pub fn video(screen: &Display, pixels: &imaging::Pixels, fit: Fit) -> Option<Self> {
+    // Insert the new bitmap directly below the current desktop layer. Creating
+    // it at HWND_TOP, even briefly, exposes it before the first fade frame.
+    pub fn stage(&self, screen: &Display, path: &Path) -> Option<Self> {
+        let fit = super::image_fit(&screen.key)?;
+        if fit == Fit::Span || !self.ready() {
+            return None;
+        }
+        let background = unsafe { desktop().ok()?.GetBackgroundColor().unwrap_or_default() };
+        let bitmap = render(path, fit, self.width, self.height, background)?;
+        let mut origin = POINT::default();
+        unsafe {
+            ClientToScreen(self.window, &mut origin).ok().ok()?;
+            ScreenToClient(self.parent, &mut origin).ok().ok()?;
+        }
+        Self::attach(
+            self.parent,
+            self.icons,
+            origin,
+            self.width,
+            self.height,
+            bitmap,
+            Some(self),
+        )
+    }
+
+    pub fn video(
+        screen: &Display,
+        pixels: &imaging::Pixels,
+        fit: Fit,
+        below: Option<&Self>,
+    ) -> Option<Self> {
         let (parent, icons) = host()?;
         let desktop = desktop().ok()?;
         let id = HSTRING::from(&screen.key);
@@ -330,7 +360,7 @@ impl Cover {
         if !Self::video_bitmap(bitmap.0, (w, h), pixels, fit) {
             return None;
         }
-        Self::attach(parent, icons, origin, w, h, bitmap)
+        Self::attach(parent, icons, origin, w, h, bitmap, below)
     }
 
     fn video_bitmap(bitmap: HBITMAP, size: (i32, i32), pixels: &imaging::Pixels, fit: Fit) -> bool {
@@ -382,7 +412,17 @@ impl Cover {
         }
         true
     }
-    pub fn raise(&self) {
+    pub fn present(&self) {
+        if self.ready() {
+            unsafe {
+                let _ = UpdateWindow(self.window);
+                let _ = GdiFlush();
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            }
+        }
+    }
+
+    fn raise(&self) {
         unsafe {
             let _ = SetWindowPos(
                 self.window,
@@ -403,8 +443,14 @@ impl Cover {
         width: i32,
         height: i32,
         bitmap: Bitmap,
+        below: Option<&Self>,
     ) -> Option<Self> {
         unsafe {
+            let after = match below {
+                Some(upper) if upper.parent == parent && upper.ready() => upper.window,
+                Some(_) => return None,
+                None => HWND_TOP,
+            };
             let mut offset = origin;
             ClientToScreen(parent, &mut offset).ok().ok()?;
             let cutouts = desktop_items(icons, offset, width, height);
@@ -447,7 +493,7 @@ impl Cover {
             // the animation above app windows or the taskbar.
             SetWindowPos(
                 window,
-                Some(HWND_TOP),
+                Some(after),
                 origin.x,
                 origin.y,
                 width,
@@ -607,7 +653,7 @@ mod tests {
     const BLUE: [u8; 3] = [45, 130, 208];
     const GREEN: [u8; 3] = [48, 195, 117];
 
-    fn patch(host: HWND, icons: HWND, pt: POINT, color: [u8; 3]) -> Cover {
+    fn patch(host: HWND, icons: HWND, pt: POINT, color: [u8; 3], below: Option<&Cover>) -> Cover {
         unsafe {
             let dc = GetDC(None);
             let bitmap = Bitmap(CreateCompatibleBitmap(dc, 24, 16));
@@ -634,7 +680,8 @@ mod tests {
                 y: pt.y - 8,
             };
             ScreenToClient(host, &mut origin).ok().unwrap();
-            Cover::attach(host, icons, origin, 24, 16, bitmap).expect("Creating a desktop patch")
+            Cover::attach(host, icons, origin, 24, 16, bitmap, below)
+                .expect("Creating a desktop patch")
         }
     }
     // Compare only the known test colors within our small synthetic surface.
@@ -699,16 +746,28 @@ mod tests {
                     screen.name,
                     items.is_some()
                 );
-                let base = patch(shell, icons, pt, BLUE);
-                check_patch(pt, BLUE, BLUE, "Initial desktop frame");
-                let top = patch(shell, icons, pt, GREEN);
+                let top = patch(shell, icons, pt, GREEN, None);
+                check_patch(pt, GREEN, GREEN, "Initial desktop frame");
+                let base = patch(shell, icons, pt, BLUE, Some(&top));
+                top.present();
                 check_patch(pt, GREEN, GREEN, "Outgoing slideshow frame");
-                top.reveal(&Transition::Crossfade.frame(0.5, 1.5));
-                check_patch(pt, [47, 163, 163], [47, 163, 163], "Half fade");
-                top.reveal(&Transition::Crossfade.frame(0., 1.5));
-                top.reveal(&Transition::WipeLeft.frame(0.5, 1.5));
-                check_patch(pt, GREEN, BLUE, "Partial wipe");
+                for (t, expected) in [
+                    (0., GREEN),
+                    (0.25, [47, 179, 140]),
+                    (0.5, [47, 163, 163]),
+                    (0.75, [46, 146, 185]),
+                    (1., BLUE),
+                ] {
+                    top.reveal(&Transition::Crossfade.frame(t, 1.5));
+                    check_patch(pt, expected, expected, &format!("Fade {:.0}%", t * 100.));
+                }
                 drop(top);
+                base.present();
+                check_patch(pt, BLUE, BLUE, "Revealed wallpaper");
+                let wipe = patch(shell, icons, pt, GREEN, None);
+                wipe.reveal(&Transition::WipeLeft.frame(0.5, 1.5));
+                check_patch(pt, GREEN, BLUE, "Partial wipe");
+                drop(wipe);
                 let mut card = tiny_skia::Pixmap::new(12, 8).unwrap();
                 for [r, g, b] in [[168, 77, 201], GREEN] {
                     card.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
@@ -766,8 +825,16 @@ mod tests {
             let dc = GetDC(None);
             let bitmap = Bitmap(CreateCompatibleBitmap(dc, 100, 60));
             let _ = ReleaseDC(None, dc);
-            let cover = Cover::attach(shell, icons, POINT { x: -4096, y: -4096 }, 100, 60, bitmap)
-                .expect("Unable to create desktop layer");
+            let cover = Cover::attach(
+                shell,
+                icons,
+                POINT { x: -4096, y: -4096 },
+                100,
+                60,
+                bitmap,
+                None,
+            )
+            .expect("Unable to create desktop layer");
             let hwnd = cover.window;
             assert_eq!(GetParent(hwnd).unwrap(), shell);
             cover.refresh_icons();

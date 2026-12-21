@@ -19,7 +19,7 @@ unsafe extern "C" {
     fn wr_fit(key: *const c_char) -> i32;
     fn wr_change_fit(key: *const c_char, fit: i32) -> *mut c_char;
     fn wr_animations_enabled() -> bool;
-    fn wr_cover(key: *const c_char, path: *const c_char) -> *mut c_void;
+    fn wr_cover(key: *const c_char, path: *const c_char, below: *mut c_void) -> *mut c_void;
     fn wr_cover_frame(
         window: *mut c_void,
         alpha: f32,
@@ -28,7 +28,7 @@ unsafe extern "C" {
         len: usize,
     );
     fn wr_cards(window: *mut c_void, pixels: *const u8, w: u32, h: u32, fit: i32) -> bool;
-    fn wr_cover_raise(window: *mut c_void);
+    fn wr_cover_show(window: *mut c_void, below: *mut c_void);
     fn wr_video_size(file: *const c_char, w: *mut u32, h: *mut u32) -> bool;
     fn wr_video_open(file: *const c_char, w: u32, h: u32) -> *mut c_void;
     fn wr_video_read(
@@ -180,7 +180,7 @@ impl Cover {
     pub fn new(screen: &Display, _next: &Path) -> Option<Self> {
         let key = CString::new(screen.key.as_str()).ok()?;
         let path = CString::new(screen.desktop.to_str()?).ok()?;
-        let ptr = unsafe { wr_cover(key.as_ptr(), path.as_ptr()) };
+        let ptr = unsafe { wr_cover(key.as_ptr(), path.as_ptr(), std::ptr::null_mut()) };
         (!ptr.is_null()).then(|| Self(ptr))
     }
     pub fn reveal(&self, frame: &Frame) {
@@ -205,9 +205,15 @@ impl Cover {
             );
         }
     }
-    pub fn video(screen: &Display, p: &Pixels, fit: Fit) -> Option<Self> {
+    pub fn stage(&self, screen: &Display, path: &Path) -> Option<Self> {
         let key = CString::new(screen.key.as_str()).ok()?;
-        let ptr = unsafe { wr_cover(key.as_ptr(), std::ptr::null()) };
+        let path = CString::new(path.to_str()?).ok()?;
+        let ptr = unsafe { wr_cover(key.as_ptr(), path.as_ptr(), self.0) };
+        (!ptr.is_null()).then(|| Self(ptr))
+    }
+    pub fn video(screen: &Display, p: &Pixels, fit: Fit, below: Option<&Self>) -> Option<Self> {
+        let key = CString::new(screen.key.as_str()).ok()?;
+        let ptr = unsafe { wr_cover(key.as_ptr(), std::ptr::null(), std::ptr::null_mut()) };
         if ptr.is_null() {
             return None;
         }
@@ -215,11 +221,11 @@ impl Cover {
         if !cover.show_video(p, fit) {
             return None;
         }
-        cover.raise();
+        unsafe { wr_cover_show(cover.0, below.map_or(std::ptr::null_mut(), |upper| upper.0)) };
         Some(cover)
     }
-    pub fn raise(&self) {
-        unsafe { wr_cover_raise(self.0) }
+    pub fn present(&self) {
+        unsafe { wr_cover_show(self.0, std::ptr::null_mut()) }
     }
     pub fn show_video(&self, p: &Pixels, fit: Fit) -> bool {
         unsafe { wr_cards(self.0, p.rgba.as_ptr(), p.w, p.h, fit as i32) }

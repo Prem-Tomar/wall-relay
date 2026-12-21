@@ -122,6 +122,11 @@ pub fn run(
     }
     APP.set(Some(app));
     let result = slint::run_event_loop_until_quit();
+    with_app(|app| {
+        if let Err(e) = app.effects.finish_all() {
+            eprintln!("{e}");
+        }
+    });
     APP.set(None);
     result
 }
@@ -465,9 +470,28 @@ impl App {
         }
         let profile = self.config.displays.get_mut(key).unwrap();
         let player = self.players.get_mut(key).unwrap();
+        let effect = effects::Effect::prepare(
+            screen,
+            &path,
+            profile,
+            self.path.is_some(),
+            self.movies
+                .preview(key)
+                .unwrap_or_else(|| self.previews.get(&screen.desktop)),
+            self.movies
+                .cover(key)
+                .or_else(|| self.effects.destination(key)),
+            next,
+        );
         let movie = if crate::video::is_video(&path) {
             let fit = self.fits.get(key).copied().unwrap_or_default();
-            match movies::Movie::open(screen, &path, fit, self.path.is_some()) {
+            match movies::Movie::open(
+                screen,
+                &path,
+                fit,
+                self.path.is_some(),
+                effect.as_ref().and_then(effects::Effect::outgoing),
+            ) {
                 Ok(m) => Some(m),
                 Err(e) => {
                     self.notice = e;
@@ -477,18 +501,8 @@ impl App {
         } else {
             None
         };
-        let effect = effects::Effect::prepare(
-            screen,
-            &path,
-            profile,
-            self.path.is_some(),
-            self.movies
-                .preview(key)
-                .unwrap_or_else(|| self.previews.get(&screen.desktop)),
-            self.movies.cover(key),
-            next,
-        );
-        match player.apply(screen, profile, &path, forward, self.path.is_none()) {
+        let set_now = self.path.is_some() && !effect.as_ref().is_some_and(effects::Effect::staged);
+        match player.apply(screen, profile, &path, forward, set_now) {
             Ok(()) => {
                 screen.desktop = path;
                 self.movies.replace(key, movie);

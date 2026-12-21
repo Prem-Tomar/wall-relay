@@ -30,6 +30,7 @@ impl Movie {
         path: &Path,
         fit: Fit,
         live: bool,
+        below: Option<&platform::Cover>,
     ) -> Result<Self, String> {
         let stream = Stream::open(path)?;
         let p = &stream.current.pixels;
@@ -41,7 +42,7 @@ impl Movie {
         }
         let cover = if live {
             Some(Rc::new(
-                platform::Cover::video(screen, p, fit)
+                platform::Cover::video(screen, p, fit, below)
                     .ok_or("Could not create a video layer on this desktop.")?,
             ))
         } else {

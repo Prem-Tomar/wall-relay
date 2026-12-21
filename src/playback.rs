@@ -76,7 +76,7 @@ impl Playback {
         p: &mut Profile,
         path: &Path,
         forward: bool,
-        preview: bool,
+        set_now: bool,
     ) -> Result<(), String> {
         // A file can be replaced between indexing and a timer firing.
         let photo = Photo::read(path).ok_or("Cannot open this photo or video.")?;
@@ -86,7 +86,7 @@ impl Playback {
                 screen.orientation().to_lowercase()
             ));
         }
-        if !preview && !crate::video::is_video(path) {
+        if set_now && !crate::video::is_video(path) {
             crate::platform::apply(&screen.key, path)?;
         }
         if forward

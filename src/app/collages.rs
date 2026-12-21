@@ -396,6 +396,7 @@ impl App {
             .filter_map(|p| p.current.as_ref())
             .collect::<Vec<_>>();
         pinned.extend(self.screens.iter().map(|d| &d.desktop));
+        pinned.extend(self.effects.original(key));
         (0..)
             .map(|i| dir.join(format!("{:016x}-{i}.png", hash.finish())))
             .find(|f| !pinned.contains(&f))

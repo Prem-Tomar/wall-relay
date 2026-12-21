@@ -248,8 +248,25 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
         }
         1 => {
             capture(app, "landscape")?;
+            use slint::Model;
+            let monitor = |app: &App| app.ui.as_ref().unwrap().get_monitors().row_data(0).unwrap();
+            let before = monitor(app)
+                .photo
+                .to_rgba8_premultiplied()
+                .ok_or("Missing initial wallpaper")?;
             let first = app.config.displays[&key].current.clone();
             app.action("next", 0, vec![]);
+            let start = monitor(app);
+            if start.progress != 0.
+                || start
+                    .previous
+                    .to_rgba8_premultiplied()
+                    .is_none_or(|p| p.as_bytes() != before.as_bytes())
+            {
+                return Err(
+                    "The old wallpaper must cover the new one at the start of a fade.".into(),
+                );
+            }
             if app.config.displays[&key].current == first {
                 return Err("Next did not change the image".into());
             }
