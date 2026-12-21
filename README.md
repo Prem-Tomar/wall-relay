@@ -8,12 +8,16 @@ WallRelay lets you pick a wallpaper or run an independent slideshow on each disp
 
 ### Windows
 
+Run `WallRelay-Setup.exe` to install for the current user. The installer offers Start menu and desktop shortcuts and optional startup at sign-in. The gear menu controls sign-in visibility, taskbar visibility, minimize and close behavior, and software rendering. If you hide the taskbar button, minimizing always sends WallRelay to the system tray. To pin the app, right-click WallRelay in Start and choose **Pin to taskbar**.
+
 Install Rust 1.96 or newer with the MSVC toolchain and Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK. Run these commands in PowerShell from the project directory.
 
 ```powershell
 .\scripts\build-windows.ps1
 .\dist\WallRelay.exe
 ```
+
+To produce `dist\WallRelay-Setup.exe`, install Inno Setup 7 and run `.\scripts\build-installer.ps1`. Use `-Compiler` to specify a custom path to ISCC.exe. Uninstall from Windows Settings. Your wallpaper files and profiles are retained.
 
 The script produces an unsigned executable. Keep it in a permanent location before enabling **Open at login**. Left-click the system tray icon to open the window or right-click it for playback controls and **Quit**. Launching the executable again reopens the running instance.
 
