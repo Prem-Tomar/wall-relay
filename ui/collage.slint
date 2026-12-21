@@ -1,7 +1,7 @@
 import { Look, Label, Hint, Head, Action, DisplaySelector } from "controls.slint";
 
 export struct Piece { left:float, top:float, fw:float, fh:float, photo:image, active:bool }
-export struct Tile { name:string, photo:image, active:bool }
+export struct Tile { name:string, photo:image, active:bool, video:bool }
 
 export component CollageEditor inherits Rectangle {
     in property <[Piece]> pieces;

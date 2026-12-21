@@ -1,4 +1,4 @@
-//! Short-lived, non-interactive children of the desktop. Some Explorer
+//! Animated, non-interactive children of the desktop. Some Explorer
 //! versions paint a fully opaque wallpaper in the same view as the icons.
 //! Keep the animation above that view, with holes over the desktop items.
 use super::{desktop, imaging, take_string};
@@ -6,7 +6,10 @@ use crate::{
     library::{Display, Fit},
     transitions::Frame,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+};
 use windows::{
     Win32::{
         Foundation::*,
@@ -156,11 +159,44 @@ fn render(path: &Path, fit: Fit, w: i32, h: i32, background: COLORREF) -> Option
     if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 34_000_000 {
         return None;
     }
-    let tile = matches!(fit, Fit::Tile);
     let native = imaging::dimensions(path)?;
     let photo = imaging::backdrop(path, w.max(h) as u32)?;
+    let bitmap = allocate(w, h)?;
+    paint(bitmap.0, &photo, native, fit, (w, h), background, false).then_some(bitmap)
+}
+
+fn allocate(w: i32, h: i32) -> Option<Bitmap> {
+    if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 34_000_000 {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let bitmap = Bitmap(CreateCompatibleBitmap(screen, w, h));
+        let _ = ReleaseDC(None, screen);
+        if bitmap.0.is_invalid() {
+            return None;
+        }
+        Some(bitmap)
+    }
+}
+
+// Paint the STATIC control's own backing bitmap so a repaint also preserves
+// the last video frame while the player is paused or hidden by another app.
+fn paint(
+    bitmap: HBITMAP,
+    photo: &imaging::Pixels,
+    native: (u32, u32),
+    fit: Fit,
+    (w, h): (i32, i32),
+    background: COLORREF,
+    video: bool,
+) -> bool {
+    let tile = matches!(fit, Fit::Tile);
     let (iw, ih) = (photo.w as i32, photo.h as i32);
-    let (ow, oh) = (i32::try_from(native.0).ok()?, i32::try_from(native.1).ok()?);
+    let (ow, oh) = (native.0 as i32, native.1 as i32);
     let (x, y, dw, dh) = destination(fit, (w, h), (ow, oh));
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -174,33 +210,26 @@ fn render(path: &Path, fit: Fit, w: i32, h: i32, background: COLORREF) -> Option
         ..Default::default()
     };
     unsafe {
-        let screen = GetDC(None);
-        if screen.is_invalid() {
-            return None;
-        }
-        let bitmap = Bitmap(CreateCompatibleBitmap(screen, w, h));
-        let _ = ReleaseDC(None, screen);
-        if bitmap.0.is_invalid() {
-            return None;
-        }
         let dc = CreateCompatibleDC(None);
         if dc.is_invalid() {
-            return None;
+            return false;
         }
-        let initial = SelectObject(dc, bitmap.0.into());
-        let brush = CreateSolidBrush(background);
-        FillRect(
-            dc,
-            &RECT {
-                left: 0,
-                top: 0,
-                right: w,
-                bottom: h,
-            },
-            brush,
-        );
-        let _ = DeleteObject(brush.into());
-        SetStretchBltMode(dc, HALFTONE);
+        let initial = SelectObject(dc, bitmap.into());
+        if !video || matches!(fit, Fit::Contain | Fit::Center) {
+            let brush = CreateSolidBrush(background);
+            FillRect(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+                brush,
+            );
+            let _ = DeleteObject(brush.into());
+        }
+        SetStretchBltMode(dc, if video { COLORONCOLOR } else { HALFTONE });
         let _ = SetBrushOrgEx(dc, 0, 0, None);
         let draw = |x, y, dw, dh| {
             StretchDIBits(
@@ -238,14 +267,14 @@ fn render(path: &Path, fit: Fit, w: i32, h: i32, background: COLORREF) -> Option
         };
         SelectObject(dc, initial);
         let _ = DeleteDC(dc);
-        painted.then_some(bitmap)
+        painted
     }
 }
 
 pub struct Cover {
     window: HWND,
     bitmap: Bitmap,
-    cutouts: Option<Region>,
+    cutouts: RefCell<Option<Region>>,
     parent: HWND,
     icons: HWND,
     width: i32,
@@ -284,6 +313,89 @@ impl Cover {
         }
     }
 
+    pub fn video(screen: &Display, pixels: &imaging::Pixels, fit: Fit) -> Option<Self> {
+        let (parent, icons) = host()?;
+        let desktop = desktop().ok()?;
+        let id = HSTRING::from(&screen.key);
+        let rect = unsafe { desktop.GetMonitorRECT(&id).ok()? };
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        let mut origin = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
+        unsafe {
+            ScreenToClient(parent, &mut origin).ok().ok()?;
+        }
+        let bitmap = allocate(w, h)?;
+        if !Self::video_bitmap(bitmap.0, (w, h), pixels, fit) {
+            return None;
+        }
+        Self::attach(parent, icons, origin, w, h, bitmap)
+    }
+
+    fn video_bitmap(bitmap: HBITMAP, size: (i32, i32), pixels: &imaging::Pixels, fit: Fit) -> bool {
+        let mut data = pixels.rgba.clone();
+        for px in data.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 0;
+        }
+        let bgra = imaging::Pixels {
+            w: pixels.w,
+            h: pixels.h,
+            rgba: data,
+        };
+        // Video is scoped to one monitor, including when Windows spans photos.
+        let fit = if fit == Fit::Span { Fit::Fill } else { fit };
+        paint(
+            bitmap,
+            &bgra,
+            (pixels.w, pixels.h),
+            fit,
+            size,
+            COLORREF(0),
+            true,
+        )
+    }
+    pub fn show_video(&self, pixels: &imaging::Pixels, fit: Fit) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        unsafe {
+            let displayed = SendMessageW(
+                self.window,
+                STM_GETIMAGE,
+                Some(WPARAM(IMAGE_BITMAP.0 as usize)),
+                None,
+            );
+            if displayed.0 == 0
+                || !Self::video_bitmap(
+                    HBITMAP(displayed.0 as _),
+                    (self.width, self.height),
+                    pixels,
+                    fit,
+                )
+            {
+                return false;
+            }
+            let _ = InvalidateRect(Some(self.window), None, false);
+            let _ = UpdateWindow(self.window);
+        }
+        true
+    }
+    pub fn raise(&self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.window,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+    }
+
     fn attach(
         parent: HWND,
         icons: HWND,
@@ -317,7 +429,7 @@ impl Cover {
                 bitmap,
                 parent,
                 icons,
-                cutouts,
+                cutouts: RefCell::new(cutouts),
                 width,
                 height,
             };
@@ -328,8 +440,8 @@ impl Cover {
                 Some(LPARAM(cover.bitmap.0.0 as isize)),
             );
             SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA).ok()?;
-            if cover.cutouts.is_some() {
-                Region::rect(0, 0, width, height)?.apply(window, cover.cutouts.as_ref());
+            if cover.cutouts.borrow().is_some() {
+                Region::rect(0, 0, width, height)?.apply(window, cover.cutouts.borrow().as_ref());
             }
             // HWND_TOP is scoped to siblings by WS_CHILD. It cannot put
             // the animation above app windows or the taskbar.
@@ -348,6 +460,29 @@ impl Cover {
         }
     }
 
+    // A clip can outlive a rearrangement of the desktop icons. Refresh
+    // their bounds at a low frequency, including while the clip is paused.
+    pub fn refresh_icons(&self) {
+        if !self.ready() {
+            return;
+        }
+        let mut origin = POINT::default();
+        if !unsafe { ClientToScreen(self.window, &mut origin) }.as_bool() {
+            return;
+        }
+        let current = desktop_items(self.icons, origin, self.width, self.height);
+        let mut old = self.cutouts.borrow_mut();
+        match (&*old, &current) {
+            (None, None) => return,
+            (Some(a), Some(b)) if unsafe { EqualRgn(a.0, b.0) }.as_bool() => return,
+            _ => {}
+        }
+        if let Some(region) = Region::rect(0, 0, self.width, self.height) {
+            region.apply(self.window, current.as_ref());
+            *old = current;
+        }
+    }
+
     fn ready(&self) -> bool {
         unsafe {
             if !IsWindow(Some(self.window)).as_bool()
@@ -357,16 +492,16 @@ impl Cover {
             }
             // SetWallpaper can reorder the desktop children after the
             // cover is first shown. Move only our own child if needed.
-            if GetTopWindow(Some(self.parent)).ok() == Some(self.icons) {
-                let _ = SetWindowPos(
-                    self.window,
-                    Some(HWND_TOP),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-                );
+            let mut sibling = self.window;
+            for _ in 0..64 {
+                let Ok(prev) = GetWindow(sibling, GW_HWNDPREV) else {
+                    break;
+                };
+                if prev == self.icons {
+                    self.raise();
+                    break;
+                }
+                sibling = prev;
             }
             true
         }
@@ -433,7 +568,7 @@ impl Cover {
                     .collect();
                 let region = CreatePolyPolygonRgn(points.as_ptr(), &frame.counts, ALTERNATE);
                 if !region.is_invalid() {
-                    Region(region).apply(self.window, self.cutouts.as_ref());
+                    Region(region).apply(self.window, self.cutouts.borrow().as_ref());
                 }
             } else {
                 let alpha = (255. * frame.alpha).round() as u8;
@@ -537,28 +672,26 @@ mod tests {
                     screen.width as i32,
                     screen.height as i32,
                 );
-                let point =
-                    (1..=6)
-                        .flat_map(|x| (1..=6).map(move |y| (x, y)))
-                        .find_map(|(i, j)| {
-                            let (x, y) =
-                                (screen.width as i32 * i / 7, screen.height as i32 * j / 7);
-                            let pt = POINT {
-                                x: screen.x as i32 + x,
-                                y: screen.y as i32 + y,
-                            };
-                            let rect = RECT {
-                                left: x - 12,
-                                top: y - 8,
-                                right: x + 12,
-                                bottom: y + 8,
-                            };
-                            (GetAncestor(WindowFromPoint(pt), GA_ROOT) == shell
-                                && !items
-                                    .as_ref()
-                                    .is_some_and(|r| RectInRegion(r.0, &rect).as_bool()))
-                            .then_some(pt)
-                        });
+                let point = (1..=18)
+                    .flat_map(|x| (1..=18).map(move |y| (x, y)))
+                    .find_map(|(i, j)| {
+                        let (x, y) = (screen.width as i32 * i / 19, screen.height as i32 * j / 19);
+                        let pt = POINT {
+                            x: screen.x as i32 + x,
+                            y: screen.y as i32 + y,
+                        };
+                        let rect = RECT {
+                            left: x - 12,
+                            top: y - 8,
+                            right: x + 12,
+                            bottom: y + 8,
+                        };
+                        (GetAncestor(WindowFromPoint(pt), GA_ROOT) == shell
+                            && !items
+                                .as_ref()
+                                .is_some_and(|r| RectInRegion(r.0, &rect).as_bool()))
+                        .then_some(pt)
+                    });
                 let Some(pt) = point else { continue };
                 tested += 1;
                 println!(
@@ -582,6 +715,44 @@ mod tests {
                     base.show_cards(&card);
                     check_patch(pt, [r, g, b], [r, g, b], "Collage card");
                 }
+                for [r, g, b] in [BLUE, GREEN] {
+                    let pixels = imaging::Pixels {
+                        w: 12,
+                        h: 8,
+                        rgba: [r, g, b, 255].repeat(96),
+                    };
+                    assert!(base.show_video(&pixels, Fit::Fill));
+                    check_patch(pt, [r, g, b], [r, g, b], "Video frame");
+                }
+                if let Some(file) = std::env::var_os("WALLRELAY_VIDEO_FIXTURE") {
+                    let mut decoder =
+                        crate::platform::Decoder::open(Path::new(&file), 320).unwrap();
+                    let mut verified = 0;
+                    while let Some(frame) = decoder.next().unwrap() {
+                        if verified == 1 && frame.at < 0.6 {
+                            continue;
+                        }
+                        let offset = (64 * 320 + 140) * 4;
+                        let sample = &frame.pixels.rgba[offset..offset + 4];
+                        let pixels = imaging::Pixels {
+                            w: 12,
+                            h: 8,
+                            rgba: sample.repeat(96),
+                        };
+                        assert!(base.show_video(&pixels, Fit::Fill));
+                        let expected = if verified == 0 {
+                            [255, 0, 0]
+                        } else {
+                            [0, 128, 0]
+                        };
+                        check_patch(pt, expected, expected, "Decoded MP4 color");
+                        verified += 1;
+                        if verified == 2 {
+                            break;
+                        }
+                    }
+                    assert_eq!(verified, 2);
+                }
                 assert_eq!(GetAncestor(WindowFromPoint(pt), GA_ROOT), shell);
             }
             assert!(tested > 0, "Expose desktop space to test visibility");
@@ -599,6 +770,19 @@ mod tests {
                 .expect("Unable to create desktop layer");
             let hwnd = cover.window;
             assert_eq!(GetParent(hwnd).unwrap(), shell);
+            cover.refresh_icons();
+            let p = imaging::Pixels {
+                w: 8,
+                h: 4,
+                rgba: [220, 55, 15, 255].repeat(32),
+            };
+            assert!(cover.show_video(&p, Fit::Contain));
+            let dc = GetDC(Some(hwnd));
+            let center = GetPixel(dc, 50, 30).0.to_le_bytes();
+            let edge = GetPixel(dc, 50, 2).0.to_le_bytes();
+            let _ = ReleaseDC(Some(hwnd), dc);
+            assert_eq!(center[..3], [220, 55, 15]);
+            assert_eq!(edge[..3], [0, 0, 0]);
             cover.show_cards(&tiny_skia::Pixmap::new(100, 60).unwrap());
             cover.reveal(&crate::transitions::Transition::Crossfade.frame(0.5, 1.));
             cover.reveal(&crate::transitions::Transition::DiamondIn.frame(0.5, 1.));

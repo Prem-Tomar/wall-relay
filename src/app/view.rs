@@ -235,7 +235,10 @@ impl App {
                     cy: s.y + (s.h - top - bottom) / 2.,
                     w: s.w,
                     h: s.h,
-                    photo: self.previews.get(path),
+                    photo: self
+                        .movies
+                        .preview(&source.key)
+                        .unwrap_or_else(|| self.previews.get(path)),
                     fit: self.fits.get(&source.key).copied().unwrap_or_default() as i32,
                     ..Default::default()
                 };
@@ -268,6 +271,7 @@ impl App {
                 .unwrap_or(1) as i32,
         );
         ui.set_slides(p.slides);
+        ui.set_video_active(self.movies.contains(&self.selected));
         ui.set_shuffled(p.shuffle);
         ui.set_paused(p.paused);
         ui.set_frequency(INTERVALS.iter().position(|&m| m == p.minutes).unwrap_or(3) as i32);
@@ -296,6 +300,7 @@ impl App {
                 wanted.push(f.path.clone());
                 Tile {
                     name: filename(&f.path),
+                    video: crate::video::is_video(&f.path),
                     active: Some(&f.path) == p.current.as_ref(),
                     photo: self.previews.get(&f.path),
                 }
@@ -310,7 +315,15 @@ impl App {
                     "{} × {}  ·  {}  ·  {} of {}",
                     f.width,
                     f.height,
-                    screen.orientation(),
+                    if crate::video::is_video(&f.path) {
+                        if p.slides && items.len() > 1 {
+                            "Muted · Plays once"
+                        } else {
+                            "Muted · Loops"
+                        }
+                    } else {
+                        screen.orientation()
+                    },
                     i + 1,
                     items.len()
                 )
@@ -322,14 +335,14 @@ impl App {
             } else if screen.caps.mirror.is_some() {
                 "Wallpaper follows the mirror source"
             } else if !p.slides && p.single.is_some() {
-                "Selected image missing or orientation changed"
+                "Wallpaper missing or orientation changed"
             } else if p.slides && !p.folders.is_empty() && items.is_empty() {
-                "No images match this display orientation"
+                "No wallpapers match this display orientation"
             } else {
                 "No wallpaper selected"
             };
             ui.set_filename(status.into());
-            ui.set_details(format!("{} matching images", items.len()).into());
+            ui.set_details(format!("{} matching wallpapers", items.len()).into());
         }
         self.show_collage(ui, &mut wanted);
         self.previews.request(wanted);

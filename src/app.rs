@@ -4,6 +4,7 @@ mod commands;
 #[cfg(feature = "ui-test")]
 mod desktop_test;
 mod effects;
+mod movies;
 pub(crate) mod shortcuts;
 mod view;
 mod workspace;
@@ -79,6 +80,7 @@ struct App {
     previews: view::Previews,
     fits: HashMap<String, Fit>,
     effects: effects::Effects,
+    movies: movies::Movies,
     collages: collages::Workspace,
     sample: Timer,
     page: usize,
@@ -280,6 +282,7 @@ impl App {
             }
             7 => {
                 self.refresh_fit();
+                self.sync_movies();
                 self.render();
             }
             8 if self.config.quit_on_close => {
@@ -301,6 +304,8 @@ impl App {
     }
 
     fn enumerate(&mut self) {
+        self.movies = Default::default();
+        self.effects = Default::default();
         self.collages = Default::default();
         self.cancel_arrangement();
         self.editor.dismiss_labels();
@@ -340,6 +345,7 @@ impl App {
     fn connect(&mut self) {
         self.collages = Default::default();
         self.effects = Default::default();
+        self.movies = Default::default();
         self.refresh_fit();
         self.cancel_arrangement();
         self.clock.stop();
@@ -416,8 +422,16 @@ impl App {
         let restore = std::mem::take(&mut self.restore);
         for (key, items) in scan.files {
             let player = self.players.get_mut(&key).unwrap();
-            if let Some(path) = player.refresh(items, &self.config.displays[&key], restore) {
-                self.apply(&key, path, false);
+            let p = &self.config.displays[&key];
+            let video = p.current.as_deref().is_some_and(crate::video::is_video);
+            let active = self.movies.contains(&key);
+            if let Some(path) = player.refresh(items, p, restore || (video && !active)) {
+                if !self.apply(&key, path, false) && self.config.displays[&key].slides {
+                    self.step(&key, true);
+                }
+            } else if active && player.current(p).is_none() {
+                self.movies.replace(&key, None);
+                self.profile(&key).current = None;
             }
         }
         self.reveal();
@@ -451,17 +465,33 @@ impl App {
         }
         let profile = self.config.displays.get_mut(key).unwrap();
         let player = self.players.get_mut(key).unwrap();
+        let movie = if crate::video::is_video(&path) {
+            let fit = self.fits.get(key).copied().unwrap_or_default();
+            match movies::Movie::open(screen, &path, fit, self.path.is_some()) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    self.notice = e;
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
         let effect = effects::Effect::prepare(
             screen,
             &path,
             profile,
             self.path.is_some(),
-            self.previews.get(&screen.desktop),
+            self.movies
+                .preview(key)
+                .unwrap_or_else(|| self.previews.get(&screen.desktop)),
+            self.movies.cover(key),
             next,
         );
         match player.apply(screen, profile, &path, forward, self.path.is_none()) {
             Ok(()) => {
                 screen.desktop = path;
+                self.movies.replace(key, movie);
                 self.effects.start(key, effect);
                 true
             }
@@ -482,9 +512,27 @@ impl App {
             }
             return;
         }
-        let player = self.players.get_mut(key).unwrap();
-        if let Some(path) = player.step(&self.config.displays[key], forward) {
-            self.apply(key, path, forward);
+        if !self.config.displays[key].slides {
+            return;
+        }
+        // A removed file or unsupported codec should not trap the slideshow
+        // at the same entry. A rescan retries skipped items.
+        while let Some(path) = self
+            .players
+            .get_mut(key)
+            .unwrap()
+            .step(&self.config.displays[key], forward)
+        {
+            if Some(&path) == self.config.displays[key].current.as_ref()
+                || self.apply(key, path.clone(), forward)
+            {
+                break;
+            }
+            self.players
+                .get_mut(key)
+                .unwrap()
+                .items
+                .retain(|f| f.path != path);
         }
         if key == self.selected {
             self.reveal();
@@ -518,6 +566,7 @@ impl App {
 
     fn update(&mut self) {
         self.queue_batches();
+        self.sync_movies();
         let now = Instant::now();
         for (key, player) in &mut self.players {
             if (self.selected == *key && self.collages.editing())
@@ -682,6 +731,7 @@ impl App {
                 {
                     let p = self.profile(&key);
                     p.slides = false;
+                    p.paused = false;
                     p.single = Some(path);
                     rescan = true;
                 }
@@ -748,6 +798,7 @@ impl App {
                 {
                     let path = photo.path.clone();
                     if self.apply(&key, path.clone(), true) && !self.config.displays[&key].slides {
+                        self.profile(&key).paused = false;
                         self.profile(&key).single = Some(path);
                         rescan = true;
                     }

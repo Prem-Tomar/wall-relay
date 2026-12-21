@@ -113,9 +113,9 @@ fn popup(hwnd: HWND) -> Result<()> {
     let (paused, enabled) = MENU.get();
     let flags = if enabled { MF_STRING } else { MF_GRAYED };
     let toggle = if paused {
-        w!("Resume slideshows")
+        w!("Resume slideshows and videos")
     } else {
-        w!("Pause slideshows")
+        w!("Pause slideshows and videos")
     };
     unsafe {
         let mut pt = POINT::default();
@@ -164,6 +164,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_SETTINGCHANGE | WM_THEMECHANGED => wr_event(7),
         _ if msg != 0 && TASKBAR_CREATED.with(|id| *id == msg) => {
             let _ = add_icon(hwnd);
+            wr_event(5);
         }
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }

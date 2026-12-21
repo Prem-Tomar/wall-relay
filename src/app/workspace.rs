@@ -766,7 +766,7 @@ impl App {
                         .iter()
                         .find(|s| s.key == key)
                         .ok_or("Display disconnected.")?;
-                    if old.desktop != file {
+                    if old.desktop != file && !crate::video::is_video(file) {
                         restore.push((old.key.clone(), old.desktop.clone()));
                         platform::apply(key, file)?;
                     }

@@ -1,11 +1,13 @@
 //! Windows shell integration. COM interfaces stay on their creating thread.
 mod imaging;
+mod video;
+pub use video::Decoder;
 mod transition;
 pub use transition::{Cover, animations_enabled};
 mod monitors;
 pub use monitors::{Transaction, brightness};
 mod tray;
-pub use imaging::{dimensions, scaled, thumb};
+pub use imaging::{Pixels, dimensions, scaled, thumb};
 pub use tray::{Hotkey, hotkey, install, menu, reopen};
 
 use crate::{app::wr_event, library::Display};
@@ -188,8 +190,8 @@ fn select(folders: bool, multiple: bool) -> Result<Vec<PathBuf>> {
         } else {
             flags |= FOS_FILEMUSTEXIST;
             dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
-                pszName: w!("Images"),
-                pszSpec: w!("*.jpg;*.jpeg;*.png;*.heic;*.heif;*.tif;*.tiff;*.bmp;*.webp"),
+                pszName: w!("Photos and videos"),
+                pszSpec: w!("*.jpg;*.jpeg;*.png;*.heic;*.heif;*.tif;*.tiff;*.bmp;*.webp;*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm"),
             }])?;
         }
         dialog.SetOptions(flags)?;

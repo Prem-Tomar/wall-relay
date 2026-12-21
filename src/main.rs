@@ -13,6 +13,7 @@ mod library;
 mod platform;
 mod playback;
 mod transitions;
+mod video;
 
 use std::{
     env,

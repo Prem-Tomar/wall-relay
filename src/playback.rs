@@ -14,11 +14,17 @@ pub struct Playback {
 
 impl Playback {
     pub fn active(&self, p: &Profile) -> bool {
-        p.automatic() || (!p.collage_enabled && p.slides && self.items.len() > 1)
+        p.automatic()
+            || (!p.collage_enabled
+                && ((p.slides && self.items.len() > 1)
+                    || p.current.as_deref().is_some_and(crate::video::is_video)))
     }
 
     pub fn schedule(&mut self, p: &Profile, now: Instant) {
-        if self.active(p) && p.cycling() {
+        if self.active(p)
+            && p.cycling()
+            && !p.current.as_deref().is_some_and(crate::video::is_video)
+        {
             self.due.get_or_insert(now + p.period());
         } else {
             self.due = None;
@@ -73,14 +79,14 @@ impl Playback {
         preview: bool,
     ) -> Result<(), String> {
         // A file can be replaced between indexing and a timer firing.
-        let photo = Photo::read(path).ok_or("Cannot open this image.")?;
+        let photo = Photo::read(path).ok_or("Cannot open this photo or video.")?;
         if !screen.accepts(photo.width, photo.height) {
             return Err(format!(
-                "Choose a {} image for this display.",
+                "Choose a {} photo or video for this display.",
                 screen.orientation().to_lowercase()
             ));
         }
-        if !preview {
+        if !preview && !crate::video::is_video(path) {
             crate::platform::apply(&screen.key, path)?;
         }
         if forward
@@ -129,6 +135,34 @@ mod tests {
         profile.paused = true;
         state.schedule(&profile, now);
         assert_eq!(state.due, None);
+    }
+
+    #[test]
+    fn videos_wait_for_end_of_stream_and_photos_restore_the_timer() {
+        let mut state = Playback::default();
+        let mut items = photos();
+        items[1].path = "b.mp4".into();
+        let mut profile = Profile {
+            current: Some("a.png".into()),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        state.refresh(items, &profile, false);
+        state.schedule(&profile, now);
+        assert!(state.due.is_some());
+        profile.current = state.step(&profile, true);
+        assert_eq!(profile.current, Some("b.mp4".into()));
+        state.schedule(&profile, now);
+        assert!(state.due.is_none());
+        profile.slides = false;
+        assert!(state.active(&profile));
+        state.schedule(&profile, now);
+        assert!(state.due.is_none());
+        profile.slides = true;
+        profile.current = state.step(&profile, true);
+        assert_eq!(profile.current, Some("a.png".into()));
+        state.schedule(&profile, now);
+        assert_eq!(state.due, Some(now + profile.period()));
     }
 
     #[test]

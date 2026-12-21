@@ -1,6 +1,6 @@
 # WallRelay
 
-Arrange your monitors, choose a wallpaper or slideshow for each screen, and save the whole setup as a profile. Keep a fixed photo on your laptop while a portrait monitor cycles through a folder of photos. When you reconnect your dock, WallRelay can offer to restore that layout.
+Arrange your monitors, choose a photo, video or slideshow for each screen, and save the whole setup as a profile. Keep a fixed photo on your laptop while a portrait monitor cycles through a folder of photos. When you reconnect your dock, WallRelay can offer to restore that layout.
 
 [Windows](#windows) · [macOS](#macos) · [Feature tour](#set-up-your-displays) · [Profiles](#save-a-setup-for-later) · [Shortcuts](#background-playback-and-shortcuts) · [Troubleshooting](#troubleshooting) · [Roadmap](https://github.com/Prem-Tomar/wall-relay/issues/29)
 
@@ -86,9 +86,9 @@ Select any screenshot to open it at full size.
 ### Give each screen its own wallpaper
 
 1. Click **Identify** to show a number on each monitor for four seconds. Press **Esc** to dismiss the numbers early.
-2. In **Wallpapers**, select a screen on the map. Choose **Single** → **Choose image…** for a fixed photo, or **Slideshow** → **Add folder** for a rotating collection.
-3. Set the interval and **Shuffle** for that screen. Click a thumbnail to show it immediately. The arrows and pause button control only the selected screen.
-4. Select another screen and repeat. You can use the same folder on a portrait and a landscape monitor. Each screen shows only matching images.
+2. In **Wallpapers**, select a screen on the map. Choose **Single** → **Choose photo or video…** for a fixed photo or looping video, or **Slideshow** → **Add folder** for a rotating collection.
+3. Set the **Photo interval** and **Shuffle** for that screen. Click a thumbnail to show it immediately. The arrows and pause button control only the selected screen.
+4. Select another screen and repeat. You can use the same folder on a portrait and a landscape monitor. Each screen shows photos and videos that match its orientation.
 
 | Single wallpaper | Portrait slideshow |
 | --- | --- |
@@ -97,11 +97,19 @@ Select any screenshot to open it at full size.
 
 WallRelay scans subfolders, skips hidden entries and accounts for EXIF rotation. Square images match square screens. Removing a folder from WallRelay leaves the files on disk.
 
-WallRelay keeps library previews at up to 800 pixels on the longest side. Single photos and slideshows use the original files on the desktop.
+WallRelay keeps library previews at up to 800 pixels on the longest side. Still wallpapers use the original files on the desktop.
+
+### Play videos and mixed folders
+
+Choose **Slideshow** → **Add folder** to mix photos and videos in the same folder. A play badge marks videos. Photos stay for the selected interval. Each video plays once and advances when it ends. Leave **Shuffle** off to play in path order and return to the first file after the last one. A single clip loops when it is the only matching file.
+
+Choose **Single** → **Choose photo or video…** to loop a video on the selected display. Use the pause button to freeze a frame and the play button to resume. Videos are muted. Keep WallRelay running in the tray or menu bar. Quitting removes its video layer and reveals the underlying system wallpaper.
+
+WallRelay uses system decoders. Try an H.264 MP4 first. It also scans M4V, MOV, AVI, WMV, MKV and WebM files where supported by the installed codecs. The video layer is limited to 1,920 pixels on the longer side and scaled to the monitor. Windows Span applies to still images. Videos use Fill on their assigned display when Span is selected.
 
 ### Make a collage
 
-1. In **Wallpapers**, select a display and click **Collage**. Choose **Add folder…** or **Change folder…**. WallRelay starts with the first slideshow folder if you have one. Portrait and landscape photos can share a collage.
+1. In **Wallpapers**, select a display and click **Collage**. Choose **Add folder…** or **Change folder…**. WallRelay starts with the first slideshow folder if you have one. Portrait and landscape photos can share a collage. Collages ignore videos in mixed folders.
 2. With five or more readable photos, WallRelay suggests a layout. **Do it for me** tries a new group of 5–9 photos and arranges them to reduce cropping. Adjust **Spacing** and choose **Apply collage** to start the automatic slideshow.
 3. To keep a specific composition, click thumbnails to add or remove photos, drag a photo to move it, or select it and drag its blue corner to resize it. Any of those edits switches the draft to **Fixed layout**. **Auto-align** arranges just your selection and keeps it fixed. **Undo** reverses the last edit.
 4. Choose **Apply collage** to save the photos and positions for that display. **Cancel** discards the draft. To restart automatic changes, choose **Edit collage…** → **Do it for me** → **Apply collage**.

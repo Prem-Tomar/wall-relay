@@ -9,7 +9,7 @@ use crate::{
     platform,
 };
 use slint::{ComponentHandle, Image, Model};
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct Effects {
@@ -21,7 +21,7 @@ pub(super) struct Effect {
     start: Instant,
     duration: Duration,
     style: Transition,
-    cover: Option<platform::Cover>,
+    cover: Option<Rc<platform::Cover>>,
     deck: Option<Deck>,
     previous: Image,
     aspect: f32,
@@ -40,6 +40,7 @@ impl Effect {
         profile: &Profile,
         live: bool,
         previous: Image,
+        outgoing: Option<Rc<platform::Cover>>,
         next: Option<(&Collage, Option<Deck>)>,
     ) -> Option<Self> {
         let (style, duration) = profile.timing(next.is_some() || profile.collage_enabled);
@@ -51,7 +52,7 @@ impl Effect {
             return None;
         }
         let cover = if live {
-            platform::Cover::new(screen, path)
+            outgoing.or_else(|| platform::Cover::new(screen, path).map(Rc::new))
         } else {
             None
         };
@@ -83,16 +84,29 @@ impl Effect {
 }
 
 impl Effects {
+    pub(super) fn revealing(&self, key: &str) -> bool {
+        self.active.contains_key(key)
+    }
+
     pub(super) fn start(&mut self, key: &str, effect: Option<Effect>) {
         self.active.remove(key);
         if let Some(mut effect) = effect {
             // Count from the completed OS change, excluding image decoding.
+            if let Some(cover) = &effect.cover {
+                cover.raise();
+            }
             effect.start = Instant::now();
             self.active.insert(key.to_owned(), effect);
             if !self.timer.running() {
                 self.timer
                     .start(TimerMode::Repeated, Duration::from_millis(16), || {
-                        with_app(|app| app.effects.tick(&app.screens, app.ui.as_ref()));
+                        with_app(|app| {
+                            let count = app.effects.active.len();
+                            app.effects.tick(&app.screens, app.ui.as_ref());
+                            if app.effects.active.len() != count {
+                                app.sync_movies();
+                            }
+                        });
                     });
             }
         }

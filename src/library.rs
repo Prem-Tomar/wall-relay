@@ -91,7 +91,7 @@ impl Default for Profile {
             single: None,
             current: None,
             slides: true,
-            shuffle: true,
+            shuffle: false,
             paused: false,
             minutes: 30,
             transition: Transition::Crossfade,
@@ -222,6 +222,15 @@ pub fn folder_images(
     cancel: impl Fn() -> bool,
     unreadable: &mut usize,
 ) -> Option<Vec<Photo>> {
+    folder_media(folder, cancel, unreadable, false)
+}
+
+fn folder_media(
+    folder: &Path,
+    cancel: impl Fn() -> bool,
+    unreadable: &mut usize,
+    include_videos: bool,
+) -> Option<Vec<Photo>> {
     let mut images = Vec::new();
     for entry in WalkDir::new(folder).into_iter().filter_entry(visible) {
         if cancel() {
@@ -243,7 +252,8 @@ pub fn folder_images(
         if !matches!(
             ext.as_str(),
             "jpg" | "jpeg" | "png" | "heic" | "heif" | "tiff" | "tif" | "bmp" | "webp"
-        ) {
+        ) && !(include_videos && crate::video::is_video(path))
+        {
             continue;
         }
         if let Some(photo) = Photo::read(path) {
@@ -277,7 +287,7 @@ pub fn scan(profiles: Vec<(Display, Profile)>, cancel: impl Fn() -> bool) -> Opt
         let mut items = Vec::new();
         for folder in p.folders {
             if !sources.contains_key(&folder) {
-                let images = folder_images(&folder, &cancel, &mut unreadable)?;
+                let images = folder_media(&folder, &cancel, &mut unreadable, true)?;
                 sources.insert(folder.clone(), images);
             }
             for image in &sources[&folder] {
@@ -315,6 +325,7 @@ mod tests {
             .collect();
         let mut profile = Profile {
             current: Some("c".into()),
+            shuffle: true,
             ..Default::default()
         };
         for _ in 0..30 {

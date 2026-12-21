@@ -157,9 +157,12 @@ void *wr_cover(const char *key, const char *path) {
     NSScreen *screen = wallScreen(key);
     if (!screen) return NULL;
     NSURL *url = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen];
-    if (![url.path isEqualToString:@(path)]) return NULL;
-    NSImage *photo = [[NSImage alloc] initWithContentsOfURL:url];
-    if (!photo.isValid) return NULL;
+    NSImage *photo = nil;
+    if (path) {
+        if (![url.path isEqualToString:@(path)]) return NULL;
+        photo = [[NSImage alloc] initWithContentsOfURL:url];
+        if (!photo.isValid) return NULL;
+    }
     NSWindow *win = [[NSWindow alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless
         backing:NSBackingStoreBuffered defer:NO];
     win.releasedWhenClosed = NO;
@@ -175,8 +178,10 @@ void *wr_cover(const char *key, const char *path) {
     NSDictionary *opts = [NSWorkspace.sharedWorkspace desktopImageOptionsForScreen:screen];
     view.fillColor = opts[NSWorkspaceDesktopImageFillColorKey] ?: NSColor.blackColor;
     win.contentView = view;
-    [win orderFront:nil];
-    [win display];
+    if (path) {
+        [win orderFront:nil];
+        [win display];
+    }
     return (__bridge_retained void *)win;
 }
 
@@ -198,20 +203,25 @@ void wr_cover_frame(void *ptr, float alpha, const float *points, const int *coun
     [view display];
 }
 
-void wr_cards(void *ptr, const uint8_t *pixels, uint32_t w, uint32_t h) {
+void wr_cover_raise(void *ptr) {
+    [(__bridge NSWindow *)ptr orderFront:nil];
+}
+
+bool wr_cards(void *ptr, const uint8_t *pixels, uint32_t w, uint32_t h, int fit) {
     @autoreleasepool {
         NSWindow *win = (__bridge NSWindow *)ptr;
         WallpaperCover *view = (WallpaperCover *)win.contentView;
         NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
             pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
             colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:4*w bitsPerPixel:32];
-        if (!rep.bitmapData) return;
+        if (!rep.bitmapData) return false;
         memcpy(rep.bitmapData,pixels,(size_t)4*w*h);
         NSImage *photo = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
         [photo addRepresentation:rep];
         view.photo = photo;
-        view.fit = 2;
+        view.fit = fit;
         [view display];
+        return true;
     }
 }
 
@@ -227,9 +237,9 @@ char *wr_pick(bool folders, bool multiple) {
         panel.canChooseDirectories = folders;
         panel.canChooseFiles = !folders;
         panel.allowsMultipleSelection = multiple;
-        panel.prompt = folders ? (multiple ? @"Add folders" : @"Use folder") : @"Use image";
+        panel.prompt = folders ? (multiple ? @"Add folders" : @"Use folder") : @"Use wallpaper";
         if (!folders) panel.allowedContentTypes = @[UTTypeJPEG, UTTypePNG, UTTypeHEIC,
-            UTTypeTIFF, UTTypeBMP, UTTypeWebP, UTTypeHEIF];
+            UTTypeTIFF, UTTypeBMP, UTTypeWebP, UTTypeHEIF, UTTypeMovie, UTTypeVideo];
         if ([panel runModal] != NSModalResponseOK) return json(@[]);
         return json([panel.URLs valueForKey:@"path"]);
     }
@@ -373,7 +383,7 @@ void wr_install(bool sandboxed) {
         owner.item.button.toolTip = @"WallRelay";
         NSMenu *menu = [NSMenu new];
         int tag=0;
-        for (NSString *title in @[@"Open WallRelay…", @"Next slideshow wallpaper", @"Pause slideshows", @"Quit WallRelay"]) {
+        for (NSString *title in @[@"Open WallRelay…", @"Next slideshow wallpaper", @"Pause slideshows and videos", @"Quit WallRelay"]) {
             tag++;
             if (tag==2 || tag==4) [menu addItem:NSMenuItem.separatorItem];
             NSMenuItem *item = [menu addItemWithTitle:title action:@selector(command:) keyEquivalent:@""];
@@ -400,7 +410,7 @@ void wr_update_menu(bool paused, bool enabled) {
     menu.autoenablesItems=NO;
     [menu itemWithTag:2].enabled=enabled;
     [menu itemWithTag:3].enabled=enabled;
-    [menu itemWithTag:3].title=paused ? @"Resume slideshows" : @"Pause slideshows";
+    [menu itemWithTag:3].title=paused ? @"Resume slideshows and videos" : @"Pause slideshows and videos";
 }
 bool wr_dark(void) {
     return [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:

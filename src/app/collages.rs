@@ -172,6 +172,7 @@ impl App {
                 .map(|f| {
                     wanted.push(f.path.clone());
                     crate::Tile {
+                        video: false,
                         name: f
                             .path
                             .file_name()

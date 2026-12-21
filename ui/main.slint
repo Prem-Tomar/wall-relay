@@ -50,6 +50,7 @@ export component WallRelay inherits Window {
     in property <string> resolution;
     in property <bool> portrait;
     in property <bool> slides;
+    in property <bool> video-active;
     in property <bool> shuffled;
     in property <bool> collage-active;
     in property <bool> auto-collage;
@@ -208,7 +209,7 @@ export component WallRelay inherits Window {
         property <length> picker: min(154px, self.width - 144px);
         if (root.slides && !root.collage-active) || root.auto-collage: Rectangle {
             x:22px;y:114px;width:parent.width - 44px;height:72px;
-            Label {x:0px;text:"Change every";height:32px;y:0;width:parent.width - config.picker;}
+            Label {x:0px;text:root.auto-collage ? "Change every" : "Photo interval";height:32px;y:0;width:parent.width - config.picker;}
             DisplaySelector {x:parent.width - config.picker;y:0;width:config.picker;height:32px;model:["1 minute","5 minutes","15 minutes","30 minutes","1 hour","1 day"];index:root.frequency;picked(i)=>{root.action("interval",i);}}
             if root.auto-collage: Hint {y:36px;height:28px;text:"Automatic · 5–9 photos per batch";}
             if !root.auto-collage: Toggle {y:34px;height:34px;label:"Shuffle";checked:root.shuffled;toggled=>{root.action("shuffle",0);}}
@@ -220,7 +221,7 @@ export component WallRelay inherits Window {
         }
         if !root.slides && !root.collage-active: Rectangle {
             x:22px;y:114px;height:72px;width:parent.width - 44px;
-            Action {y:0px;width:parent.width;label:"Choose image…";framed:true;glyph:@image-url("icons/image.svg");pressed=>{root.action("choose",0);}}
+            Action {y:0px;width:parent.width;label:"Choose photo or video…";framed:true;glyph:@image-url("icons/image.svg");pressed=>{root.action("choose",0);}}
             Hint {y:40px;height:23px;text:root.filename;horizontal-alignment:center;}
         }
         Rectangle {y:185px;height:1px;x:22px;width:parent.width - 44px;background:Look.line;}
@@ -302,6 +303,10 @@ export component WallRelay inherits Window {
                 Rectangle {
                     clip:true;border-radius:8px;background:Look.soft;
                     Image {width:100%;height:100%;source:item.photo;image-fit:cover;}
+                    if item.video: Rectangle {
+                        x:6px;y:6px;width:22px;height:22px;border-radius:11px;background:#14181dcc;
+                        Image {width:14px;height:14px;source:@image-url("icons/play.svg");colorize:white;}
+                    }
                     if item.active: Rectangle {width:21px;height:21px;x:parent.width - 29px;y:parent.height - 29px;border-radius:11px;background:#3269ef;border-width:1.5px;border-color:white;
                         Image {width:14px;height:14px;source:@image-url("icons/check.svg");colorize:white;}}
                 }
@@ -310,17 +315,17 @@ export component WallRelay inherits Window {
             if root.total == 0: Rectangle {
                 background:Look.bar;border-radius:10px;
                 Image {width:28px;height:28px;y:parent.height/2 - 38px;source:@image-url("icons/image.svg");colorize:Look.sub;}
-                Label {y:parent.height/2 - 4px;height:24px;text:root.folder-count==0 ? "Add a folder or choose a single image" : "No matching wallpapers";horizontal-alignment:center;}
-                Hint {y:parent.height/2 + 20px;height:20px;horizontal-alignment:center;text:root.portrait ? "Portrait images only" : "Only images matching this display";}
+                Label {y:parent.height/2 - 4px;height:24px;text:root.folder-count==0 ? "Add a folder of photos and videos" : "No matching wallpapers";horizontal-alignment:center;}
+                Hint {y:parent.height/2 + 20px;height:20px;horizontal-alignment:center;text:root.portrait ? "Portrait photos and videos only" : "Use photos and videos matching this display";}
             }
         }
         Label {x:0;y:parent.height - 42px;height:20px;width:parent.width - 124px;text:root.filename;font-weight:600;}
         Hint {x:0;y:parent.height - 21px;height:19px;width:parent.width - 124px;text:root.details;}
-        if root.slides && root.total>1: Rectangle {
+        if (root.slides && root.total>1) || root.video-active: Rectangle {
             y:parent.height - 40px;x:parent.width - 114px;height:34px;width:114px;
-            Action {x:0;glyph:@image-url("icons/back.svg");description:"Previous wallpaper";pressed=>{root.action("previous",0);}}
+            if root.slides && root.total>1: Action {x:0;glyph:@image-url("icons/back.svg");description:"Previous wallpaper";pressed=>{root.action("previous",0);}}
             Action {x:40px;glyph:root.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");active:true;framed:true;description:root.paused ? "Resume" : "Pause";pressed=>{root.action("pause",0);}}
-            Action {x:80px;glyph:@image-url("icons/next.svg");description:"Next wallpaper";pressed=>{root.action("next",0);}}
+            if root.slides && root.total>1: Action {x:80px;glyph:@image-url("icons/next.svg");description:"Next wallpaper";pressed=>{root.action("next",0);}}
         }
     }
     if root.workspace>0 && !root.arranging: Rectangle {

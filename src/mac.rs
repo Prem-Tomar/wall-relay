@@ -1,4 +1,4 @@
-//! AppKit and ImageIO bindings. Only the image readers may run off the main thread.
+//! AppKit and ImageIO bindings. Only the media readers may run off the main thread.
 use crate::{
     library::{Display, Fit},
     transitions::Frame,
@@ -27,7 +27,19 @@ unsafe extern "C" {
         counts: *const i32,
         len: usize,
     );
-    fn wr_cards(window: *mut c_void, pixels: *const u8, w: u32, h: u32);
+    fn wr_cards(window: *mut c_void, pixels: *const u8, w: u32, h: u32, fit: i32) -> bool;
+    fn wr_cover_raise(window: *mut c_void);
+    fn wr_video_size(file: *const c_char, w: *mut u32, h: *mut u32) -> bool;
+    fn wr_video_open(file: *const c_char, w: u32, h: u32) -> *mut c_void;
+    fn wr_video_read(
+        reader: *mut c_void,
+        rgba: *mut u8,
+        w: u32,
+        h: u32,
+        at: *mut f64,
+        duration: *mut f64,
+    ) -> i32;
+    fn wr_video_drop(reader: *mut c_void);
     fn wr_cover_drop(window: *mut c_void);
     fn wr_login_enabled() -> bool;
     fn wr_login(enable: bool) -> *mut c_char;
@@ -69,7 +81,12 @@ pub fn pick(folders: bool, multiple: bool) -> Vec<PathBuf> {
 pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
     let file = CString::new(path.to_str()?).ok()?;
     let (mut w, mut h) = (0, 0);
-    unsafe { wr_dimensions(file.as_ptr(), &mut w, &mut h) }.then_some((w, h))
+    let read = if crate::video::is_video(path) {
+        wr_video_size
+    } else {
+        wr_dimensions
+    };
+    unsafe { read(file.as_ptr(), &mut w, &mut h) }.then_some((w, h))
 }
 pub struct Pixels {
     pub w: u32,
@@ -80,6 +97,9 @@ pub fn thumb(path: &Path) -> Option<Pixels> {
     scaled(path, 800)
 }
 pub fn scaled(path: &Path, limit: u32) -> Option<Pixels> {
+    if crate::video::is_video(path) {
+        return crate::video::poster(path, limit);
+    }
     let file = CString::new(path.to_str()?).ok()?;
     let (mut w, mut h) = (0, 0);
     unsafe {
@@ -110,6 +130,51 @@ pub fn set_fit(key: &str, fit: Fit) -> Result<(), String> {
 pub fn animations_enabled() -> bool {
     unsafe { wr_animations_enabled() }
 }
+pub struct Decoder {
+    handle: *mut c_void,
+    w: u32,
+    h: u32,
+    origin: Option<f64>,
+}
+impl Decoder {
+    pub fn open(path: &Path, limit: u32) -> Option<Self> {
+        let (w, h) = dimensions(path)?;
+        let (w, h) = crate::video::scaled_size(w, h, limit);
+        let file = CString::new(path.to_str()?).ok()?;
+        let handle = unsafe { wr_video_open(file.as_ptr(), w, h) };
+        (!handle.is_null()).then(|| Self {
+            handle,
+            w,
+            h,
+            origin: None,
+        })
+    }
+    pub fn next(&mut self) -> Result<Option<crate::video::Frame>, String> {
+        let (w, h) = (self.w, self.h);
+        let mut rgba = vec![0; (w * h * 4) as usize];
+        let (mut at, mut duration) = (0., 0.);
+        let status =
+            unsafe { wr_video_read(self.handle, rgba.as_mut_ptr(), w, h, &mut at, &mut duration) };
+        match status {
+            0 => Ok(None),
+            1 => Ok(Some(crate::video::Frame {
+                pixels: Pixels { w, h, rgba },
+                at: (at - *self.origin.get_or_insert(at)).max(0.),
+                duration: if duration.is_finite() && duration > 0. {
+                    duration
+                } else {
+                    1. / 30.
+                },
+            })),
+            _ => Err("Could not read the next video frame.".into()),
+        }
+    }
+}
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        unsafe { wr_video_drop(self.handle) }
+    }
+}
 pub struct Cover(*mut c_void);
 impl Cover {
     pub fn new(screen: &Display, _next: &Path) -> Option<Self> {
@@ -130,7 +195,34 @@ impl Cover {
         }
     }
     pub fn show_cards(&self, pic: &tiny_skia::Pixmap) {
-        unsafe { wr_cards(self.0, pic.data().as_ptr(), pic.width(), pic.height()) }
+        unsafe {
+            wr_cards(
+                self.0,
+                pic.data().as_ptr(),
+                pic.width(),
+                pic.height(),
+                Fit::Stretch as i32,
+            );
+        }
+    }
+    pub fn video(screen: &Display, p: &Pixels, fit: Fit) -> Option<Self> {
+        let key = CString::new(screen.key.as_str()).ok()?;
+        let ptr = unsafe { wr_cover(key.as_ptr(), std::ptr::null()) };
+        if ptr.is_null() {
+            return None;
+        }
+        let cover = Self(ptr);
+        if !cover.show_video(p, fit) {
+            return None;
+        }
+        cover.raise();
+        Some(cover)
+    }
+    pub fn raise(&self) {
+        unsafe { wr_cover_raise(self.0) }
+    }
+    pub fn show_video(&self, p: &Pixels, fit: Fit) -> bool {
+        unsafe { wr_cards(self.0, p.rgba.as_ptr(), p.w, p.h, fit as i32) }
     }
 }
 impl Drop for Cover {

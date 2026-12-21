@@ -9,14 +9,19 @@ fn main() {
         _ => panic!("WallRelay requires Windows or macOS."),
     }
     println!("cargo:rerun-if-changed=macos/platform.m");
+    println!("cargo:rerun-if-changed=macos/video.m");
     cc::Build::new()
         .file("macos/platform.m")
+        .file("macos/video.m")
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .flag("-Wno-unused-parameter")
         .compile("wallrelay_macos");
     for fw in [
         "AppKit",
+        "AVFoundation",
+        "CoreMedia",
+        "CoreVideo",
         "Carbon",
         "CoreGraphics",
         "ImageIO",

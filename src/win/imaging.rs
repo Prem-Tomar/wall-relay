@@ -71,6 +71,9 @@ fn open(path: &Path) -> Result<Photo> {
 }
 
 pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
+    if crate::video::is_video(path) {
+        return super::video::dimensions(path);
+    }
     let photo = open(path).ok()?;
     Some(if matches!(photo.orientation, 5..=8) {
         (photo.height, photo.width)
@@ -80,10 +83,13 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
 }
 
 pub fn thumb(path: &Path) -> Option<Pixels> {
-    preview(open(path).ok()?, 800, &GUID_WICPixelFormat32bppPRGBA).ok()
+    scaled(path, 800)
 }
 
 pub fn scaled(path: &Path, limit: u32) -> Option<Pixels> {
+    if crate::video::is_video(path) {
+        return crate::video::poster(path, limit);
+    }
     preview(open(path).ok()?, limit, &GUID_WICPixelFormat32bppPRGBA).ok()
 }
 

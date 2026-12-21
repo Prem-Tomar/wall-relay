@@ -118,6 +118,11 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
     let check = Timer::default();
     let start = Instant::now();
     let mut step = 0;
+    let last_step = if std::env::var_os("WALLRELAY_VIDEO_FIXTURE").is_some() {
+        42
+    } else {
+        37
+    };
     let mut fill_probe = None;
     let mut last = Instant::now();
     let mut slowest = Duration::ZERO;
@@ -131,6 +136,12 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
             std::process::exit(1);
         }
         with_app(|app| {
+            if matches!(step, 39 | 41) && app.effects.revealing(&app.selected) {
+                return;
+            }
+            if step == 41 && app.movies.time(&app.selected).is_some_and(|t| t < 0.1) {
+                return;
+            }
             if step == 33
                 && sample_start.get_or_insert_with(Instant::now).elapsed()
                     < Duration::from_millis(480)
@@ -174,7 +185,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             step += 1;
-            if step == 38 {
+            if step > last_step {
                 println!(
                     "WALLRELAY_METRICS {}",
                     serde_json::json!({
@@ -730,7 +741,7 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             }
             app.action("collage-open", 0, vec![]);
         }
-        _ => {
+        37 => {
             if app.ui.as_ref().unwrap().get_draft_auto() {
                 return Err("Reopening a fixed layout changed it".into());
             }
@@ -738,10 +749,95 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             println!(
                 "Verified playback, display editing, profiles, image fit, transitions, automatic batches, drag, resize and fixed collages."
             );
+            if let Some(file) = std::env::var_os("WALLRELAY_VIDEO_FIXTURE") {
+                let file = PathBuf::from(file).canonicalize()?;
+                let folder = file.parent().unwrap().to_owned();
+                let mut skipped = 0;
+                let photos = library::folder_images(&folder, || false, &mut skipped).unwrap();
+                if skipped != 0
+                    || photos.len() != 2
+                    || photos.iter().any(|f| crate::video::is_video(&f.path))
+                {
+                    return Err("Collage included a clip or missed a photo".into());
+                }
+                *app.profile(&key) = library::Profile {
+                    folders: vec![folder],
+                    shuffle: false,
+                    ..Default::default()
+                };
+                app.rescan(true);
+            } else {
+                slint::quit_event_loop()?;
+            }
+        }
+        38 => {
+            use slint::Model;
+            let ui = app.ui.as_ref().unwrap();
+            if ui.get_total() != 3
+                || !ui.get_tiles().row_data(1).unwrap().video
+                || app.players[&key].due.is_none()
+            {
+                return Err("Mixed folder did not start with a timed photo and video badge".into());
+            }
+            app.action("next", 0, vec![]);
+            if !app.movies.contains(&key)
+                || app.players[&key].due.is_some()
+                || !app.effects.revealing(&key)
+            {
+                return Err("Video did not replace the photo timer".into());
+            }
+            app.action("pause", 0, vec![]);
+        }
+        39 => {
+            if !app.ui.as_ref().unwrap().get_video_active()
+                || !app.config.displays[&key].paused
+                || app.movies.time(&key) != Some(0.)
+            {
+                return Err("Pausing the video failed".into());
+            }
+            capture(app, "mixed")?;
+            app.action("pause", 0, vec![]);
+            test_in_tray(app);
+        }
+        40 => {
+            let p = &app.config.displays[&key];
+            if app.players[&key].current(p) != Some(2)
+                || app.movies.contains(&key)
+                || app.players[&key].due.is_none()
+            {
+                return Err("Clip did not finish once and advance in the tray".into());
+            }
+            app.action("next", 0, vec![]);
+            if app.players[&key].current(&app.config.displays[&key]) != Some(0) {
+                return Err("Mixed playlist did not wrap".into());
+            }
+            let video = app.players[&key].items[1].path.clone();
+            app.action("choose", 0, vec![video]);
+        }
+        41 => {
+            if app.config.displays[&key].slides || !app.movies.contains(&key) {
+                return Err("Single video selection failed".into());
+            }
+            test_in_tray(app);
+        }
+        42 => {
+            if !app.movies.looped(&key) || app.players[&key].due.is_some() {
+                return Err("Single video did not loop".into());
+            }
+            println!(
+                "Verified mixed media scan, photo-only collage, pause, tray playback, end of video, ordered wrap and single video looping."
+            );
             slint::quit_event_loop()?;
         }
+        _ => unreachable!(),
     }
     Ok(())
+}
+
+fn test_in_tray(app: &mut App) {
+    app.event(8);
+    assert!(app.ui.is_none());
+    Timer::single_shot(Duration::from_millis(1550), || super::wr_event(1));
 }
 
 // Check the main window, a fresh tray restore and the Arrange screen.
