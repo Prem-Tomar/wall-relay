@@ -1,4 +1,8 @@
+#[cfg(feature = "ui-test")]
+mod desktop_test;
 mod view;
+#[cfg(feature = "ui-test")]
+pub use desktop_test::verify;
 
 use crate::{
     WallRelay,
@@ -163,6 +167,10 @@ impl App {
                 return;
             }
         }
+        self.connect();
+    }
+
+    fn connect(&mut self) {
         if !self.screens.iter().any(|d| d.key == self.selected) {
             self.selected = self
                 .screens

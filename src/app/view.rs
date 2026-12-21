@@ -9,8 +9,8 @@ use std::{
 #[derive(Default)]
 pub(super) struct Previews {
     generation: Generation,
-    wanted: Vec<PathBuf>,
-    images: HashMap<PathBuf, Image>,
+    pub(super) wanted: Vec<PathBuf>,
+    pub(super) images: HashMap<PathBuf, Image>,
 }
 
 impl Previews {

@@ -19,6 +19,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let background = args.iter().any(|a| a == "--background");
     let software = args.iter().any(|a| a == "--software") || !mac::gpu();
+    if args.iter().any(|a| a == "--verify") {
+        #[cfg(feature = "ui-test")]
+        return app::verify(software);
+        #[cfg(not(feature = "ui-test"))]
+        return Err("Run with cargo run --features ui-test -- --verify".into());
+    }
     let home = PathBuf::from(env::var_os("HOME").ok_or("Missing home directory")?);
     let dir = home.join("Library/Application Support/WallRelay");
     fs::create_dir_all(&dir)?;

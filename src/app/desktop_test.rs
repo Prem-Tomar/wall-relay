@@ -1,0 +1,173 @@
+//! Exercise the real window, image pipeline and menu with isolated display profiles.
+use super::*;
+use std::error::Error;
+
+fn screen(name: &str, x: f32, w: f32, h: f32, width: u32, height: u32, builtin: bool) -> Display {
+    Display {
+        key: name.into(),
+        name: name.into(),
+        x,
+        y: -h / 2.,
+        w,
+        h,
+        width,
+        height,
+        builtin,
+        desktop: Default::default(),
+    }
+}
+
+pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
+    let renderer = if software { "software" } else { "femtovg" };
+    println!("Testing {renderer}");
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name(renderer.into())
+        .select()?;
+    mac::install(true);
+    for d in mac::displays()? {
+        println!(
+            "Attached display: {} × {} ({})",
+            d.width,
+            d.height,
+            d.orientation()
+        );
+    }
+    let mut app = App {
+        screens: vec![
+            screen("Studio Display", 0., 2560., 1440., 7680, 4320, false),
+            screen("Vertical display", 2560., 1080., 1920., 4320, 7680, false),
+            screen(
+                "Built-in Retina Display",
+                -1792.,
+                1792.,
+                1120.,
+                3584,
+                2240,
+                true,
+            ),
+        ],
+        ..Default::default()
+    };
+    let folder = PathBuf::from(std::env::var_os("WALLRELAY_FIXTURES").ok_or(
+        "Set WALLRELAY_FIXTURES to a folder with at least two images of each orientation.",
+    )?)
+    .canonicalize()?;
+    for d in &app.screens {
+        let p = app.config.displays.entry(d.key.clone()).or_default();
+        p.folders.push(folder.clone());
+    }
+    app.connect();
+    app.open()?;
+    APP.set(Some(app));
+    let check = Timer::default();
+    let start = Instant::now();
+    let mut step = 0;
+    check.start(TimerMode::Repeated, Duration::from_millis(300), move || {
+        if start.elapsed() > Duration::from_secs(60) {
+            eprintln!("Window timed out.");
+            std::process::exit(1);
+        }
+        with_app(|app| {
+            if app.scanning || app.previews.wanted.len() != app.previews.images.len() {
+                return;
+            }
+            let result = exercise(app, step);
+            if let Err(e) = result {
+                eprintln!("Test failed at step {step}: {e}");
+                std::process::exit(1);
+            }
+            step += 1;
+        });
+    });
+    slint::run_event_loop_until_quit()?;
+    APP.set(None);
+    Ok(())
+}
+
+fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
+    if !app.notice.is_empty() {
+        return Err(app.notice.clone().into());
+    }
+    for (key, player) in &app.players {
+        if player.items.len() < 2 || player.current(&app.config.displays[key]).is_none() {
+            return Err(format!("Expected at least two matching images on {key}").into());
+        }
+    }
+    if app
+        .previews
+        .images
+        .values()
+        .any(|img| img.size().width == 0 || img.size().width.max(img.size().height) > 800)
+    {
+        return Err("Invalid preview size".into());
+    }
+    let key = app.selected.clone();
+    match step {
+        0 => {
+            app.action("monitor", 2, vec![]);
+            app.action("tile", 1, vec![]);
+            app.action("monitor", 0, vec![]);
+        }
+        1 => {
+            capture(app, "landscape")?;
+            let first = app.config.displays[&key].current.clone();
+            app.action("next", 0, vec![]);
+            if app.config.displays[&key].current == first {
+                return Err("Next did not change the image".into());
+            }
+            app.action("previous", 0, vec![]);
+            if app.config.displays[&key].current != first {
+                return Err("Previous lost history".into());
+            }
+            app.action("monitor", 1, vec![]);
+        }
+        2 => {
+            capture(app, "portrait")?;
+            app.action("pause", 0, vec![]);
+            if app.players[&key].due.is_some() {
+                return Err("Pause left the timer armed".into());
+            }
+            app.action("single", 0, vec![]);
+        }
+        3 => {
+            capture(app, "single")?;
+            app.action("slides", 0, vec![]);
+            app.ui.as_ref().unwrap().set_prefs(true);
+        }
+        4 => {
+            capture(app, "settings")?;
+            app.event(3);
+            if app.players.values().any(|p| p.due.is_some()) {
+                return Err("Global pause failed".into());
+            }
+            app.ui.as_ref().unwrap().hide()?;
+            app.event(8);
+            app.event(1);
+        }
+        _ => {
+            capture(app, "reopened")?;
+            println!("Verified playback, orientations, thumbnails, menu and window reopen.");
+            slint::quit_event_loop()?;
+        }
+    }
+    Ok(())
+}
+
+fn capture(app: &App, name: &str) -> Result<(), Box<dyn Error>> {
+    let image = app
+        .ui
+        .as_ref()
+        .ok_or("No window")?
+        .window()
+        .take_snapshot()?;
+    let folder = PathBuf::from("target/ui-test");
+    std::fs::create_dir_all(&folder)?;
+    let file = std::fs::File::create(folder.join(format!("{name}.png")))?;
+    let mut encoder =
+        png::Encoder::new(std::io::BufWriter::new(file), image.width(), image.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(image.as_bytes())?;
+    Ok(())
+}

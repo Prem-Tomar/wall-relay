@@ -4297,6 +4297,7 @@ name = "wall-relay"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "png",
  "serde",
  "serde_json",
  "slint",
