@@ -1,0 +1,257 @@
+#define GL_SILENCE_DEPRECATION
+#import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <CoreServices/CoreServices.h>
+#import <OpenGL/OpenGL.h>
+
+// Values crossing the language boundary are copied. A NULL error means success.
+static char *copyText(NSString *text) {
+    return strdup((text ?: @"Unknown macOS error").UTF8String);
+}
+static char *json(id value) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
+    return copyText([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
+}
+void wr_free(void *ptr) { free(ptr); }
+
+static CGDirectDisplayID displayID(NSScreen *screen) {
+    return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+static NSString *identifier(NSScreen *screen) {
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayID(screen));
+    if (!uuid) return [NSString stringWithFormat:@"display-%u", displayID(screen)];
+    NSString *key = CFBridgingRelease(CFUUIDCreateString(NULL,uuid));
+    CFRelease(uuid);
+    return key;
+}
+
+char *wr_displays(void) {
+    @autoreleasepool {
+        NSMutableArray *items = [NSMutableArray array];
+        for (NSScreen *screen in NSScreen.screens) {
+            CGDirectDisplayID display = displayID(screen);
+            NSRect frame = screen.frame;
+            CGFloat w = frame.size.width, h = frame.size.height;
+            CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+            size_t pw = mode ? CGDisplayModeGetPixelWidth(mode) : w*screen.backingScaleFactor;
+            size_t ph = mode ? CGDisplayModeGetPixelHeight(mode) : h*screen.backingScaleFactor;
+            if (mode) CGDisplayModeRelease(mode);
+            if ((pw < ph) != (w < h)) { size_t tmp = pw; pw = ph; ph = tmp; }
+            NSURL *wall = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen];
+            [items addObject:@{@"key":identifier(screen), @"name":screen.localizedName,
+                @"x":@(NSMinX(frame)), @"y":@(-NSMaxY(frame)), @"w":@(w), @"h":@(h),
+                @"width":@(pw), @"height":@(ph), @"builtin":@((BOOL)CGDisplayIsBuiltin(display)),
+                @"desktop":wall.path ?: @""}];
+        }
+        return json(items);
+    }
+}
+
+char *wr_set(const char *key, const char *file) {
+    @autoreleasepool {
+        for (NSScreen *screen in NSScreen.screens) {
+            if (![identifier(screen) isEqualToString:@(key)]) continue;
+            NSError *error = nil;
+            NSDictionary *options = @{
+                NSWorkspaceDesktopImageScalingKey:@(NSImageScaleProportionallyUpOrDown),
+                NSWorkspaceDesktopImageAllowClippingKey:@YES
+            };
+            BOOL ok = [NSWorkspace.sharedWorkspace setDesktopImageURL:[NSURL fileURLWithPath:@(file)]
+                forScreen:screen options:options error:&error];
+            return ok ? NULL : copyText(error.localizedDescription);
+        }
+        return copyText(@"Display disconnected.");
+    }
+}
+
+char *wr_pick(bool folders) {
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseDirectories = folders;
+        panel.canChooseFiles = !folders;
+        panel.allowsMultipleSelection = folders;
+        panel.prompt = folders ? @"Add folders" : @"Use image";
+        if (!folders) panel.allowedContentTypes = @[UTTypeJPEG, UTTypePNG, UTTypeHEIC,
+            UTTypeTIFF, UTTypeBMP, UTTypeWebP, UTTypeHEIF];
+        if ([panel runModal] != NSModalResponseOK) return json(@[]);
+        return json([panel.URLs valueForKey:@"path"]);
+    }
+}
+
+static CGImageSourceRef openImage(const char *path) {
+    return CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@(path)],
+        (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache:@NO});
+}
+bool wr_dimensions(const char *path, uint32_t *width, uint32_t *height) {
+    @autoreleasepool {
+        CGImageSourceRef src = openImage(path);
+        if (!src) return false;
+        NSDictionary *info = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src,0,NULL));
+        CFRelease(src);
+        uint32_t w = [info[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntValue];
+        uint32_t h = [info[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntValue];
+        int angle = [info[(__bridge NSString *)kCGImagePropertyOrientation] intValue];
+        bool swap = angle >= 5 && angle <= 8;
+        *width = swap ? h : w;
+        *height = swap ? w : h;
+        return w > 0 && h > 0;
+    }
+}
+
+// ImageIO reads orientation and creates a bounded preview without retaining an original.
+uint8_t *wr_thumb(const char *path, uint32_t limit, uint32_t *width, uint32_t *height) {
+    @autoreleasepool {
+        CGImageSourceRef src = openImage(path);
+        if (!src) return NULL;
+        NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+            (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:@YES,
+            (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@(limit)};
+        CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(src,0,(__bridge CFDictionaryRef)options);
+        CFRelease(src);
+        if (!thumb) return NULL;
+        size_t w = CGImageGetWidth(thumb), h = CGImageGetHeight(thumb);
+        if (w==0 || h==0 || w>limit || h>limit) { CGImageRelease(thumb); return NULL; }
+        uint8_t *bytes = calloc(w*h,4);
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = bytes ? CGBitmapContextCreate(bytes,w,h,8,w*4,space,
+            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+        if (context) {
+            CGContextDrawImage(context,CGRectMake(0,0,w,h),thumb);
+            *width = (uint32_t)w; *height = (uint32_t)h;
+            CGContextRelease(context);
+        } else { free(bytes); bytes = NULL; }
+        CGColorSpaceRelease(space);
+        CGImageRelease(thumb);
+        return bytes;
+    }
+}
+bool wr_gpu(void) {
+    CGLPixelFormatAttribute attrs[] = {kCGLPFAAccelerated, kCGLPFAAllowOfflineRenderers,
+        kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2_Core, 0};
+    CGLPixelFormatObj format = NULL;
+    GLint count = 0;
+    if (CGLChoosePixelFormat(attrs,&format,&count) != kCGLNoError || !format) return false;
+    CGLContextObj context = NULL;
+    bool success = CGLCreateContext(format,NULL,&context) == kCGLNoError && context != NULL;
+    if (context) CGLReleaseContext(context);
+    CGLReleasePixelFormat(format);
+    return success;
+}
+
+static NSURL *agentURL(void) {
+    return [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:
+        @"Library/LaunchAgents/io.github.prem-tomar.wallrelay.plist"]];
+}
+bool wr_login_enabled(void) {
+    @autoreleasepool {
+        NSDictionary *job = [NSDictionary dictionaryWithContentsOfURL:agentURL() error:nil];
+        return [job[@"ProgramArguments"] isEqual:@[NSBundle.mainBundle.executablePath, @"--background"]];
+    }
+}
+char *wr_login(bool enable) {
+    @autoreleasepool {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSURL *url = agentURL();
+        NSError *err = nil;
+        if (enable) {
+            if (![fm createDirectoryAtURL:url.URLByDeletingLastPathComponent withIntermediateDirectories:YES
+                attributes:nil error:&err]) return copyText(err.localizedDescription);
+            NSDictionary *job = @{@"Label":@"io.github.prem-tomar.wallrelay",
+                @"ProgramArguments":@[NSBundle.mainBundle.executablePath, @"--background"],
+                @"RunAtLoad":@YES, @"LimitLoadToSessionType":@"Aqua"};
+            if (![job writeToURL:url error:&err]) return copyText(err.localizedDescription);
+        } else if ([fm fileExistsAtPath:url.path] && ![fm removeItemAtURL:url error:&err]) {
+            return copyText(err.localizedDescription);
+        }
+        return NULL;
+    }
+}
+
+extern void wr_event(int event);
+static NSString *const reopenNotification = @"io.github.prem-tomar.wallrelay.open";
+void wr_reopen(void) {
+    @autoreleasepool {
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:reopenNotification
+            object:nil userInfo:nil deliverImmediately:YES];
+    }
+}
+void wr_activate(void) {
+    [NSApp activateIgnoringOtherApps:YES];
+    for (NSWindow *win in NSApp.windows)
+        if ([win.title isEqual:@"WallRelay"]) [win makeKeyAndOrderFront:nil];
+}
+@interface WRMenu : NSObject
+@property(strong) NSStatusItem *item;
+@end
+@implementation WRMenu
+- (void)command:(NSMenuItem *)sender { wr_event((int)sender.tag); }
+- (void)open:(NSNotification *)note { wr_event(1); }
+- (void)changed:(NSNotification *)note { wr_event(5); }
+- (void)appearance:(NSNotification *)note { wr_event(7); }
+@end
+static WRMenu *owner;
+
+void wr_install(bool sandboxed) {
+    @autoreleasepool {
+        owner = [WRMenu new];
+        owner.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+        NSImage *image = [NSImage imageWithSystemSymbolName:@"photo.on.rectangle" accessibilityDescription:@"WallRelay"];
+        if (image) { image.template = YES; owner.item.button.image = image; }
+        else owner.item.button.title = @"W";
+        owner.item.button.toolTip = @"WallRelay";
+        NSMenu *menu = [NSMenu new];
+        int tag=0;
+        for (NSString *title in @[@"Open WallRelay…", @"Next slideshow wallpaper", @"Pause slideshows", @"Quit WallRelay"]) {
+            tag++;
+            if (tag==2 || tag==4) [menu addItem:NSMenuItem.separatorItem];
+            NSMenuItem *item = [menu addItemWithTitle:title action:@selector(command:) keyEquivalent:@""];
+            item.target = owner; item.tag = tag;
+        }
+        owner.item.menu = menu;
+        [NSNotificationCenter.defaultCenter addObserver:owner selector:@selector(changed:)
+            name:NSApplicationDidChangeScreenParametersNotification object:nil];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:owner selector:@selector(changed:)
+            name:NSWorkspaceDidWakeNotification object:nil];
+        [NSDistributedNotificationCenter.defaultCenter addObserver:owner selector:@selector(appearance:)
+            name:@"AppleInterfaceThemeChangedNotification" object:nil];
+        if (!sandboxed) [NSDistributedNotificationCenter.defaultCenter addObserver:owner selector:@selector(open:)
+            name:reopenNotification object:nil];
+    }
+}
+void wr_update_menu(bool paused, bool enabled) {
+    NSMenu *menu=owner.item.menu;
+    menu.autoenablesItems=NO;
+    [menu itemWithTag:2].enabled=enabled;
+    [menu itemWithTag:3].enabled=enabled;
+    [menu itemWithTag:3].title=paused ? @"Resume slideshows" : @"Pause slideshows";
+}
+bool wr_dark(void) {
+    return [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+}
+
+static FSEventStreamRef stream;
+static void fsChanges(ConstFSEventStreamRef s, void *ctx, size_t n, void *paths,
+                      const FSEventStreamEventFlags flags[], const FSEventStreamEventId ids[]) {
+    wr_event(6);
+}
+void wr_watch(const char *list) {
+    @autoreleasepool {
+        if (stream) {
+            FSEventStreamStop(stream);
+            FSEventStreamInvalidate(stream);
+            FSEventStreamRelease(stream);
+            stream = NULL;
+        }
+        NSArray *folders = [NSJSONSerialization JSONObjectWithData:[@(list) dataUsingEncoding:NSUTF8StringEncoding]
+            options:0 error:nil];
+        if (!folders.count) return;
+        stream=FSEventStreamCreate(NULL,fsChanges,NULL,(__bridge CFArrayRef)folders,
+            kFSEventStreamEventIdSinceNow,0.8,kFSEventStreamCreateFlagWatchRoot);
+        if (stream) {
+            FSEventStreamSetDispatchQueue(stream,dispatch_get_main_queue());
+            FSEventStreamStart(stream);
+        }
+    }
+}
