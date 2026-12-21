@@ -220,9 +220,8 @@ mod tests {
         assert_eq!(profile.next(&items, false), Some("c".into()));
         assert_eq!(profile.next(&[], true), None);
     }
-    #[test]
-    fn orientation_is_strict_even_after_rotation() {
-        let mut screen = Display {
+    fn landscape() -> Display {
+        Display {
             key: "test".into(),
             name: "".into(),
             width: 1920,
@@ -233,11 +232,115 @@ mod tests {
             w: 1920.,
             h: 1200.,
             desktop: PathBuf::new(),
-        };
+        }
+    }
+    #[test]
+    fn orientation_is_strict_even_after_rotation() {
+        let mut screen = landscape();
         assert!(screen.accepts(7680, 4320));
         assert!(!screen.accepts(512, 512));
         std::mem::swap(&mut screen.width, &mut screen.height);
         assert!(screen.accepts(4320, 7680));
         assert!(!screen.accepts(7680, 4320));
+    }
+
+    fn temp_folder() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wallrelay-{}-{}",
+            std::process::id(),
+            mac::random(1 << 30)
+        ));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn profile_settings_round_trip_per_display() {
+        let dir = temp_folder();
+        let path = dir.join("settings.json");
+        let mut config = Config::read(&path).unwrap();
+        config.displays.insert(
+            "a".into(),
+            Profile {
+                minutes: 5,
+                paused: true,
+                folders: vec![dir.join("First"), dir.join("Second")],
+                ..Default::default()
+            },
+        );
+        config.displays.insert(
+            "b".into(),
+            Profile {
+                slides: false,
+                single: Some(dir.join("Fixed.jpg")),
+                ..Default::default()
+            },
+        );
+        config.save(&path).unwrap();
+        let restored = Config::read(&path).unwrap();
+        assert!(restored.displays["a"].paused);
+        assert_eq!(restored.displays["a"].folders.len(), 2);
+        assert_eq!(restored.displays["a"].minutes, 5);
+        assert!(!restored.displays["b"].slides);
+        assert_eq!(restored.displays["b"].single, Some(dir.join("Fixed.jpg")));
+        fs::write(&path, b"{").unwrap();
+        assert!(Config::read(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    // A minimal 4 × 2 greyscale TIFF with a configurable EXIF orientation.
+    fn tiff(orientation: u32) -> Vec<u8> {
+        let mut data = b"II*\0\x08\0\0\0\x0a\0".to_vec();
+        for (tag, value) in [
+            (256u16, 4),
+            (257, 2),
+            (258, 8),
+            (259, 1),
+            (262, 1),
+            (273, 134),
+            (274, orientation),
+            (277, 1),
+            (278, 2),
+            (279, 8),
+        ] {
+            data.extend(tag.to_le_bytes());
+            data.extend(if tag == 273 { 4u16 } else { 3u16 }.to_le_bytes());
+            data.extend(1u32.to_le_bytes());
+            data.extend(value.to_le_bytes());
+        }
+        data.extend([0; 4]);
+        data.extend([0, 32, 64, 96, 128, 160, 192, 224]);
+        data
+    }
+
+    #[test]
+    fn native_scan_rotates_and_deduplicates_nested_folders() {
+        let dir = temp_folder();
+        let nested = dir.join("photos");
+        fs::create_dir(&nested).unwrap();
+        let wide = nested.join("wide.tiff");
+        let tall = nested.join("tall.tiff");
+        fs::write(&wide, tiff(1)).unwrap();
+        fs::write(&tall, tiff(6)).unwrap();
+        fs::write(dir.join("bad.png"), b"invalid").unwrap();
+        assert_eq!(mac::dimensions(&tall), Some((2, 4)));
+        let bitmap = mac::thumb(&tall).unwrap();
+        assert!(bitmap.w < bitmap.h);
+        let p = Profile {
+            folders: vec![dir.clone(), nested],
+            ..Default::default()
+        };
+        let mut portrait = landscape();
+        portrait.key = "vertical".into();
+        std::mem::swap(&mut portrait.width, &mut portrait.height);
+        let jobs = vec![(landscape(), p.clone()), (portrait, p)];
+        assert!(scan(jobs.clone(), || true).is_none());
+        let result = scan(jobs, || false).unwrap();
+        assert_eq!(result.unreadable, 1);
+        assert_eq!(result.files["test"].len(), 1);
+        assert_eq!(result.files["test"][0].path, wide);
+        assert_eq!(result.files["vertical"].len(), 1);
+        assert_eq!(result.files["vertical"][0].path, tall);
+        fs::remove_dir_all(dir).unwrap();
     }
 }
