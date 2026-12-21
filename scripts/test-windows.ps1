@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 $previousFixtures = $env:WALLRELAY_FIXTURES
+$previousEncoding = [Console]::OutputEncoding
 try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $env:WALLRELAY_FIXTURES = Join-Path $PWD 'target\Horizons'
     New-Item -ItemType Directory -Force -Path $env:WALLRELAY_FIXTURES | Out-Null
     Add-Type -AssemblyName System.Drawing
@@ -35,5 +37,6 @@ try {
     if ($LASTEXITCODE) { throw 'GPU renderer test failed' }
 } finally {
     $env:WALLRELAY_FIXTURES = $previousFixtures
+    [Console]::OutputEncoding = $previousEncoding
     Pop-Location
 }

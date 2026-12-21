@@ -117,6 +117,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
     let check = Timer::default();
     let start = Instant::now();
     let mut step = 0;
+    let mut fill_probe = None;
     let mut last = Instant::now();
     let mut slowest = Duration::ZERO;
     check.start(TimerMode::Repeated, Duration::from_millis(300), move || {
@@ -133,7 +134,15 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
             {
                 return;
             }
-            let result = exercise(app, step);
+            // A GPU surface exists only after the window's first paint.
+            if step == 0 && fill_probe.is_none() {
+                fill_probe = Some(show_fill_probe().expect("show crop test"));
+                return;
+            }
+            let result = fill_probe
+                .take()
+                .map_or(Ok(()), check_fill)
+                .and_then(|_| exercise(app, step));
             if let Err(e) = result {
                 eprintln!("Test failed at step {step}: {e}");
                 std::process::exit(1);
@@ -372,5 +381,54 @@ fn capture(app: &App, name: &str) -> Result<(), Box<dyn Error>> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(image.as_bytes())?;
+    Ok(())
+}
+
+// 16:9 source in a 16:10 frame. A correct center crop removes both red
+// margins. The blue band must occupy 40 / 144 of the visible width.
+slint::slint! {
+    #[edition = "1.19"]
+    export component FillProbe inherits Window {
+        title: "WallRelay · Fill test";
+        width:320px; height:200px;
+        in property <image> pattern;
+        Image {width:100%; height:100%; source:root.pattern; image-fit:cover;}
+    }
+}
+fn show_fill_probe() -> Result<FillProbe, Box<dyn Error>> {
+    let probe = FillProbe::new()?;
+    let mut pattern = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(160, 90);
+    for (i, px) in pattern.make_mut_bytes().chunks_exact_mut(4).enumerate() {
+        let color = match i % 160 {
+            0..=5 | 154..=159 => [255, 0, 0, 255],
+            60..=99 => [0, 0, 255, 255],
+            _ => [0, 255, 0, 255],
+        };
+        px.copy_from_slice(&color);
+    }
+    probe.set_pattern(slint::Image::from_rgba8(pattern));
+    probe.show()?;
+    Ok(probe)
+}
+fn check_fill(probe: FillProbe) -> Result<(), Box<dyn Error>> {
+    let image = probe.window().take_snapshot()?;
+    probe.hide()?;
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    if width < 4 || height < 4 {
+        return Err("No crop sample".into());
+    }
+    for y in [2, height / 2, height - 3] {
+        let line = &image.as_bytes()[y * width * 4..(y + 1) * width * 4];
+        for x in [2, width - 3] {
+            if line[4 * x + 1] < 200 {
+                return Err("Fill left a margin or stretched the image".into());
+            }
+        }
+        let blue = line.chunks_exact(4).filter(|p| p[2] > 128).count();
+        if (blue as f32 / width as f32 - 40. / 144.).abs() > 0.012 {
+            return Err("Fill changed the image proportions".into());
+        }
+    }
     Ok(())
 }
