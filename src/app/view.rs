@@ -152,6 +152,7 @@ impl App {
             ui.set_display_index(-1);
             ui.set_sizes(Default::default());
             ui.set_rates(Default::default());
+            ui.set_turn_names(Default::default());
             ui.set_changed_layout(false);
             ui.set_can_arrange(false);
             ui.set_can_read_brightness(false);

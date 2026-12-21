@@ -15,12 +15,14 @@ The isolated x64 install test used a temporary folder and a separate installer I
 
 ## Reproduce the automated checks
 
-Run `python scripts/regression.py` in a graphical session. The runner builds with the locked dependencies and writes logs, a summary and JSON metrics under `target/regression`. UI snapshots go to `target/ui-test`. The four-display arrangement build passed all 18 Rust tests and the following two desktop runs.
+Run `python scripts/regression.py` in a graphical session. The runner builds with the locked dependencies and writes logs, a summary and JSON metrics under `target/regression`. UI snapshots go to `target/ui-test`. The rotation build passed 20 automated Rust tests. The Windows driver validation test runs separately.
+
+To test the driver without applying a layout, run `cargo test --release --locked validate_attached_rotations_without_applying -- --ignored --nocapture` in an interactive Windows session with extended screens. This uses [SetDisplayConfig with SDC_VALIDATE](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setdisplayconfig) and compares the live layout before and after. All 16 combinations of four angles and four attached displays passed on this host. Physical rotation, persistence after sign-out and rollback on real hardware still need a live test.
 
 | Renderer | First preview | Longest interval on a 300 ms timer | Peak working set |
 | --- | ---: | ---: | ---: |
-| Software | 324 ms | 301 ms | 69.3 MiB |
-| FemtoVG | 486 ms | 352 ms | 164.7 MiB |
+| Software | 363 ms | 300 ms | 72.1 MiB |
+| FemtoVG | 585 ms | 378 ms | 170.2 MiB |
 
 These single-run measurements include startup and loading generated photos. They describe this host only. Twelve 8K JPEGs supplied the image workload. A separate color pattern checked that the renderer cropped both sides of a 16∶9 image in a 16∶10 frame without stretching it.
 
@@ -28,6 +30,7 @@ These single-run measurements include startup and loading generated photos. They
 | --- | --- |
 | Discovery and recovery (#1–4) | Real enumeration found a 3840 × 2400 laptop panel and three 3840 × 2160 external monitors. Simulations rejected duplicate identities, restored rejected previews and rolled back an expired preview. |
 | Modes and layouts (#5–10) | Simulated checks distinguished HiDPI variants, detected substituted refresh rates, invalid spacing and missing modes, preserved an independent third screen during mirror preview and rejected an incompatible mirror. |
+| Rotation | On the Dell U2725QE, Windows reported a 3840 × 2160 source and a 2160 × 3840 desktop at 90°. The test checked both dimensions, the rotation and the original fractional refresh timing. In the simulated desktop, choosing 90° produced a portrait tile and a 2160 × 3840 draft. Clicking Preview changes started the countdown. Clicking Keep changes retained the portrait layout. See `rotation.png` and `rotation-confirm.png`. |
 | Arrangement (#8) | The four-display test selected display 2, clicked Arrange and checked the selection against the map. Dragging the 3840 × 2160 screen 890 pixels into a 3840 × 2400 laptop snapped it to the laptop’s right edge. Occupied sides and invalid nudges were disabled. Undo, row layout, Cancel, Done and Revert preserved the expected positions. Compare `stacked.png` and `arrange.png` in the snapshot folder. |
 | Window behavior (#15) | On both renderers, the Windows title bar allowed minimizing and resizing. The maximize command and title bar double-click left the window at normal size on launch, after tray restore and inside Arrange. The packaged x64 app also stayed windowed when launched with `SLINT_FULLSCREEN=1`. |
 | Playback and profiles (#11–16) | Simulations exercised orientation filtering, previous and next, pause, close and reopen, shortcut assignment, profile persistence, Work → Gaming → Work, loss of a saved photo during confirmation and reconnect after device reordering. |

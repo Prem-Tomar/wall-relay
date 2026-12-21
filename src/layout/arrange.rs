@@ -1,6 +1,6 @@
 //! Edits for the arrangement screen. All coordinates are desktop pixels or
 //! points. Decorations and the map's zoom never enter the saved layout.
-use super::{Layout, Placement, make_main, move_to, sync_mirrors, validate_geometry};
+use super::{Layout, Mode, Placement, make_main, move_to, sync_mirrors, validate_geometry};
 
 #[derive(Clone, Copy)]
 pub enum Side {
@@ -55,6 +55,50 @@ pub fn placed(layout: &Layout, key: &str, x: i32, y: i32) -> Result<Layout, Stri
     move_to(&mut candidate, key, x, y);
     validate_geometry(&candidate)?;
     Ok(candidate)
+}
+
+// A quarter turn changes the occupied rectangle. Keep the original origin
+// when possible. Otherwise try anchoring the opposite edge, then moving
+// neighbors beyond the changed edge together. Leave complex cases to Arrange.
+pub fn reconnect_after_rotation(layout: &mut Layout, key: &str, old: Mode) {
+    let p = &layout[key];
+    if p.mirror.is_some() || old.size() == p.mode.size() || validate_geometry(layout).is_ok() {
+        return;
+    }
+    let (x, y) = (p.x, p.y);
+    let dx = p.mode.width as i32 - old.width as i32;
+    let dy = p.mode.height as i32 - old.height as i32;
+    let Some((main, _)) = layout
+        .iter()
+        .find(|(_, q)| q.mirror.is_none() && q.x == 0 && q.y == 0)
+    else {
+        return;
+    };
+    if key != main {
+        for (u, v) in [(x - dx, y), (x, y - dy), (x - dx, y - dy)] {
+            if let Ok(next) = placed(layout, key, u, v) {
+                *layout = next;
+                return;
+            }
+        }
+    }
+    for (shift_x, shift_y) in [(dx, 0), (0, dy), (dx, dy)] {
+        let mut next = layout.clone();
+        for q in next.values_mut() {
+            if q.x >= x + old.width as i32 {
+                q.x += shift_x;
+            }
+            if q.y >= y + old.height as i32 {
+                q.y += shift_y;
+            }
+        }
+        make_main(&mut next, main);
+        sync_mirrors(&mut next);
+        if validate_geometry(&next).is_ok() {
+            *layout = next;
+            return;
+        }
+    }
 }
 
 // Project the drop onto each edge. Prefer start, center and end alignments
@@ -130,7 +174,6 @@ pub fn line_up(layout: &Layout) -> Result<Layout, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Mode;
     fn cross() -> Layout {
         [
             ("1", 0, 0, 2400),
@@ -156,6 +199,26 @@ mod tests {
             )
         })
         .collect()
+    }
+
+    #[test]
+    fn quarter_turns_keep_left_top_right_and_center_attached() {
+        for key in ["1", "2", "3", "4"] {
+            let mut layout = cross();
+            layout.get_mut("4").unwrap().x = 8;
+            layout.get_mut("2").unwrap().y = 239;
+            let original = layout.clone();
+            for angle in [90, 180, 270, 0] {
+                let p = layout.get_mut(key).unwrap();
+                let before = p.mode;
+                p.mode = p.mode.rotated(p.rotation, angle);
+                p.rotation = angle;
+                reconnect_after_rotation(&mut layout, key, before);
+                validate_geometry(&layout).unwrap();
+                assert_eq!((layout["1"].x, layout["1"].y), (0, 0));
+            }
+            assert_eq!(original, layout);
+        }
     }
 
     #[test]

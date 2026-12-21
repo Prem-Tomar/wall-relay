@@ -247,6 +247,18 @@ impl App {
                 .position(|&r| r == p.mode.millihz)
                 .map_or(-1, |i| i as i32),
         );
+        ui.set_turn_names(strings([0, 90, 180, 270].map(|angle| {
+            let mode = p.mode.rotated(p.rotation, angle);
+            let orientation = match mode.width.cmp(&mode.height) {
+                std::cmp::Ordering::Less => "Portrait",
+                std::cmp::Ordering::Greater => "Landscape",
+                std::cmp::Ordering::Equal => "Square",
+            };
+            format!(
+                "{angle}° · {orientation} · {} × {}",
+                mode.width, mode.height
+            )
+        })));
         ui.set_turn_index((p.rotation / 90) as i32);
         ui.set_primary(p.x == 0 && p.y == 0 && p.mirror.is_none());
         #[cfg(windows)]
@@ -511,6 +523,7 @@ impl App {
                     .get(&key)
                     .ok_or("Select an attached display.")?
                     .clone();
+                let previous_mode = p.mode;
                 match name {
                     "size" => {
                         let size = *sizes.get(i).ok_or("Unsupported resolution.")?;
@@ -592,7 +605,10 @@ impl App {
                     }
                     _ => return Ok(()),
                 }
-                draft.insert(key, p);
+                draft.insert(key.clone(), p);
+                if name == "rotate" {
+                    layout::arrange::reconnect_after_rotation(draft, &key, previous_mode);
+                }
                 layout::sync_mirrors(draft);
                 for member in &self.screens {
                     if let Some(q) = draft.get_mut(&member.key)

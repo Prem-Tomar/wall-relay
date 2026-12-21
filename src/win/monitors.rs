@@ -11,6 +11,32 @@ use windows::{
 fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
 }
+
+fn rotation(target: &DISPLAYCONFIG_PATH_TARGET_INFO) -> u32 {
+    (target.rotation.0 - 1).max(0) as u32 * 90
+}
+
+fn millihz(rate: DISPLAYCONFIG_RATIONAL) -> u32 {
+    (u64::from(rate.Numerator) * 1000)
+        .checked_div(u64::from(rate.Denominator))
+        .unwrap_or(0) as u32
+}
+
+// CCD stores the source dimensions before target rotation. GDI modes,
+// wallpaper rectangles and every WallRelay layout use desktop dimensions.
+fn desktop_mode(
+    source: DISPLAYCONFIG_SOURCE_MODE,
+    target: &DISPLAYCONFIG_PATH_TARGET_INFO,
+) -> Mode {
+    Mode {
+        width: source.width,
+        height: source.height,
+        pixels: None,
+        millihz: millihz(target.refreshRate),
+    }
+    .rotated(0, rotation(target))
+}
+
 type Names = HashMap<String, (String, bool, Capabilities)>;
 #[derive(Clone)]
 struct Snapshot {
@@ -98,6 +124,7 @@ impl Snapshot {
             return Err("Display count changed.".into());
         }
         let mut sources = HashMap::new();
+        let mut preserve_timing = vec![false; self.paths.len()];
         let mut reserved: Vec<_> = self.paths.iter().map(|p| p.sourceInfo).collect();
         next.modes.clear();
         for (index, path) in self.paths.iter().enumerate() {
@@ -140,8 +167,13 @@ impl Snapshot {
                 src.Anonymous.modeInfoIdx = next.modes.len() as u32;
                 sources.insert(key, src);
                 let source = unsafe { &mut mode.Anonymous.sourceMode };
-                source.width = p.mode.width;
-                source.height = p.mode.height;
+                let native = p.mode.rotated(p.rotation, 0);
+                preserve_timing[index] = src.id == path.sourceInfo.id
+                    && src.adapterId == path.sourceInfo.adapterId
+                    && (source.width, source.height) == (native.width, native.height)
+                    && millihz(path.targetInfo.refreshRate) == p.mode.millihz;
+                source.width = native.width;
+                source.height = native.height;
                 source.position.x = p.x;
                 source.position.y = p.y;
                 next.modes.push(mode);
@@ -159,6 +191,17 @@ impl Snapshot {
             priorities.push((p.x != 0 || p.y != 0, p.mirror.is_some(), index));
             let t = &mut path.targetInfo;
             t.rotation = DISPLAYCONFIG_ROTATION(1 + (p.rotation / 90) as i32);
+            // Preserve the exact scan timing for rotations and moves. Asking
+            // Windows to choose again can change a fractional refresh rate.
+            let timing = unsafe { t.Anonymous.modeInfoIdx } as usize;
+            if preserve_timing[index]
+                && let Some(mode) = self.modes.get(timing)
+                && mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET
+            {
+                t.Anonymous.modeInfoIdx = next.modes.len() as u32;
+                next.modes.push(*mode);
+                continue;
+            }
             t.Anonymous.modeInfoIdx = u32::MAX;
             t.refreshRate = DISPLAYCONFIG_RATIONAL {
                 Numerator: p.mode.millihz,
@@ -194,15 +237,7 @@ pub(super) fn details() -> Result<Names> {
             continue;
         }
         let source = unsafe { mode.Anonymous.sourceMode };
-        let rate = target.refreshRate;
-        let current = Mode {
-            width: source.width,
-            height: source.height,
-            pixels: None,
-            millihz: (u64::from(rate.Numerator) * 1000)
-                .checked_div(u64::from(rate.Denominator))
-                .unwrap_or(0) as u32,
-        };
+        let current = desktop_mode(source, &target);
         let mut modes = BTreeSet::from([current]);
         let mut device = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
             header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
@@ -283,7 +318,7 @@ pub(super) fn details() -> Result<Names> {
                 Capabilities {
                     current,
                     modes: modes.into_iter().collect(),
-                    rotation: (target.rotation.0 - 1).max(0) as u32 * 90,
+                    rotation: rotation(&target),
                     mirror,
                     color,
                     scale,
@@ -407,6 +442,101 @@ pub fn brightness(x: i32, y: i32) -> std::result::Result<(u32, u32, u32), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout;
+
+    #[test]
+    fn quarter_turns_round_trip_without_changing_signal_or_timing() {
+        let mut device = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        device.monitorDevicePath[0] = b'A' as u16;
+        let signal = DISPLAYCONFIG_SOURCE_MODE {
+            width: 3840,
+            height: 2160,
+            ..Default::default()
+        };
+        let mut path = DISPLAYCONFIG_PATH_INFO::default();
+        path.targetInfo.Anonymous.modeInfoIdx = 1;
+        path.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
+            Numerator: 30000,
+            Denominator: 1001,
+        };
+        let mut source = DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+            ..Default::default()
+        };
+        source.Anonymous.sourceMode = signal;
+        let target = DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_TARGET,
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            paths: vec![path],
+            modes: vec![source, target],
+            devices: vec![device],
+        };
+        for angle in [0, 90, 180, 270] {
+            let (width, height) = if angle == 90 || angle == 270 {
+                (2160, 3840)
+            } else {
+                (3840, 2160)
+            };
+            let mode = Mode {
+                width,
+                height,
+                millihz: 29970,
+                pixels: None,
+            };
+            let layout = Layout::from([(
+                "A".into(),
+                layout::Placement {
+                    mode,
+                    rotation: angle,
+                    ..Default::default()
+                },
+            )]);
+            let proposed = snapshot.proposed(&layout).unwrap();
+            let raw = unsafe { proposed.modes[0].Anonymous.sourceMode };
+            let t = &proposed.paths[0].targetInfo;
+            assert_eq!(raw, signal);
+            assert_eq!(rotation(t), angle);
+            assert_eq!(desktop_mode(raw, t), mode);
+            assert_eq!(t.refreshRate.Denominator, 1001);
+            assert_eq!(unsafe { t.Anonymous.modeInfoIdx }, 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows session with rotatable extended displays"]
+    fn validate_attached_rotations_without_applying() {
+        let screens = crate::platform::displays().unwrap();
+        let snapshot = Snapshot::read().unwrap();
+        let live = layout::current(&screens);
+        for d in &screens {
+            let p = &live[&d.key];
+            if p.mirror.is_some() || live.values().any(|m| m.mirror.as_ref() == Some(&d.key)) {
+                continue;
+            }
+            assert_eq!(
+                (d.width, d.height),
+                (p.mode.width, p.mode.height),
+                "{}",
+                d.name
+            );
+            for angle in [0, 90, 180, 270] {
+                let mut draft = live.clone();
+                let requested = draft.get_mut(&d.key).unwrap();
+                requested.mode = p.mode.rotated(p.rotation, angle);
+                requested.rotation = angle;
+                layout::arrange::reconnect_after_rotation(&mut draft, &d.key, p.mode);
+                layout::validate(&draft, &screens).unwrap();
+                let proposed = snapshot.proposed(&draft).unwrap();
+                let mode = draft[&d.key].mode;
+                println!("{} {angle}° {}x{}", d.name, mode.width, mode.height);
+                proposed.send(SDC_VALIDATE).unwrap();
+            }
+        }
+        assert_eq!(layout::current(&crate::platform::displays().unwrap()), live);
+    }
+
     #[test]
     fn hdr_is_not_inferred_from_wide_color() {
         assert_eq!(hdr_status(1 | 2 | 64, 1), "HDR unsupported");

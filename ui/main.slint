@@ -63,6 +63,7 @@ export component WallRelay inherits Window {
     in-out property <int> workspace;
     in property <[string]> sizes;
     in property <[string]> rates;
+    in property <[string]> turn-names;
     in property <[string]> mirror-names;
     in property <[string]> setups;
     in property <int> size-index;
@@ -259,7 +260,7 @@ export component WallRelay inherits Window {
                 for title[i] in ["Resolution", "Refresh rate", "Rotation", "Desktop"]: Label {x:28px;y:65px + i*44px;height:34px;text:title;}
                 DisplaySelector {x:164px;y:65px;width:parent.width - 192px;height:34px;enabled:root.mirror-index==0;model:root.sizes;index:root.size-index;picked(i)=>{root.action("size",i);}}
                 DisplaySelector {x:164px;y:109px;width:parent.width - 192px;height:34px;model:root.rates;index:root.rate-index;picked(i)=>{root.action("rate",i);}}
-                DisplaySelector {x:164px;y:153px;width:parent.width - 192px;height:34px;model:["0°","90°","180°","270°"];index:root.turn-index;enabled:root.windows && root.mirror-index==0;picked(i)=>{root.action("rotate",i);}}
+                DisplaySelector {x:164px;y:153px;width:parent.width - 192px;height:34px;model:root.turn-names;index:root.turn-index;enabled:root.windows && root.mirror-index==0;picked(i)=>{root.action("rotate",i);}}
                 DisplaySelector {x:164px;y:197px;width:parent.width - 192px;height:34px;enabled:root.windows;model:root.mirror-names;index:root.mirror-index;picked(i)=>{root.action("mirror",i);}}
                 Hint {x:28px;y:237px;width:parent.width - 56px;height:30px;
                     text: !root.connected && root.can-arrange ? "Open Arrange displays to fix gaps or overlaps."

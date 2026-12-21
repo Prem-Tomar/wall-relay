@@ -149,7 +149,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             step += 1;
-            if step == 26 {
+            if step == 29 {
                 println!(
                     "WALLRELAY_METRICS {}",
                     serde_json::json!({
@@ -508,10 +508,67 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             }
             app.action("revert", 0, vec![]);
         }
-        _ => {
+        25 => {
             if app.editor.draft != crate::layout::current(&app.screens) || app.screens[1].x != 3840.
             {
                 return Err("Arrangement was not restored".into());
+            }
+            #[cfg(windows)]
+            {
+                let ui = app.ui.as_ref().unwrap().clone_strong();
+                Timer::single_shot(Duration::ZERO, move || select_portrait(ui.window()));
+            }
+        }
+        26 => {
+            #[cfg(windows)]
+            {
+                use slint::Model;
+                let ui = app.ui.as_ref().unwrap();
+                let tile = ui.get_monitors().row_data(1).ok_or("Missing tile")?;
+                let p = &app.editor.draft["DELL U2725QE"];
+                if (p.rotation, p.mode.width, p.mode.height) != (90, 2160, 3840)
+                    || (tile.w, tile.h) != (2160., 3840.)
+                    || ui.get_turn_index() != 1
+                    || !ui.get_connected()
+                    || !ui.get_changed_layout()
+                {
+                    return Err(format!("Expected a portrait draft, got {p:?}").into());
+                }
+                capture(app, "rotation")?;
+                let ui = ui.clone_strong();
+                Timer::single_shot(Duration::ZERO, move || {
+                    let w = ui.window();
+                    let size = w.size().to_logical(w.scale_factor());
+                    click_at(w, size.width - 98., size.height - 42.);
+                });
+            }
+        }
+        27 => {
+            #[cfg(windows)]
+            {
+                let ui = app.ui.as_ref().unwrap().clone_strong();
+                if app.editor.pending.is_none() || !(1..=15).contains(&ui.get_countdown()) {
+                    return Err("Preview changes did not start the confirmation countdown".into());
+                }
+                capture(app, "rotation-confirm")?;
+                Timer::single_shot(Duration::ZERO, move || {
+                    let w = ui.window();
+                    let size = w.size().to_logical(w.scale_factor());
+                    click_at(w, size.width / 2. + 92., size.height / 2. + 38.);
+                });
+            }
+        }
+        _ => {
+            #[cfg(windows)]
+            {
+                let d = &app.screens[1];
+                if app.editor.pending.is_some()
+                    || app.ui.as_ref().unwrap().get_countdown() != 0
+                    || (d.caps.rotation, d.width, d.height) != (90, 2160, 3840)
+                    || app.editor.draft != crate::layout::current(&app.screens)
+                {
+                    return Err("Keep changes did not retain the selected portrait mode".into());
+                }
             }
             println!(
                 "Verified playback, window reopening, display editing, four-screen snapping, profile save, revert, timeout and confirmation."
@@ -574,13 +631,31 @@ fn check_windowed(window: &slint::Window) -> Result<(), Box<dyn Error>> {
 
 // Dispatch pointer events outside with_app because they call back into App.
 fn click_arrange(window: &slint::Window) {
+    click_display_control(window, 150., 153.);
+}
+
+#[cfg(windows)]
+fn select_portrait(window: &slint::Window) {
+    use slint::platform::{Key, WindowEvent};
+    click_display_control(window, 620., 170.);
+    for key in [Key::DownArrow, Key::Return] {
+        window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    }
+}
+
+fn click_display_control(window: &slint::Window, x: f32, y: f32) {
+    let size = window.size().to_logical(window.scale_factor());
+    let section = (size.height * 0.49).min(size.height - 338.);
+    click_at(window, x, section + y);
+}
+
+fn click_at(window: &slint::Window, x: f32, y: f32) {
     use slint::{
         LogicalPosition,
         platform::{PointerEventButton, WindowEvent},
     };
-    let size = window.size().to_logical(window.scale_factor());
-    let section = (size.height * 0.49).min(size.height - 338.);
-    let position = LogicalPosition::new(150., section + 153.);
+    let position = LogicalPosition::new(x, y);
     let button = PointerEventButton::Left;
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed { position, button });

@@ -111,6 +111,7 @@ fn propose(layout: &mut layout::Layout, r: &Request) -> Result<(), String> {
     if p.mirror.is_some() {
         return Err("Edit the mirror source instead.".into());
     }
+    let previous_mode = p.mode;
     let mut relative = None;
     for (k, v) in &r.options {
         match k.as_str() {
@@ -160,6 +161,14 @@ fn propose(layout: &mut layout::Layout, r: &Request) -> Result<(), String> {
             "above" => p.y = p.y.saturating_sub(p.mode.height as i32),
             _ => p.y += other.mode.height as i32,
         }
+    }
+    if relative.is_none()
+        && r.options.contains_key("rotation")
+        && !r.options.contains_key("resolution")
+        && !r.options.contains_key("x")
+        && !r.options.contains_key("y")
+    {
+        layout::arrange::reconnect_after_rotation(layout, key, previous_mode);
     }
     if r.options.contains_key("primary") {
         layout::make_main(layout, key);
