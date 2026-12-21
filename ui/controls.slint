@@ -1,0 +1,82 @@
+export global Look {
+    in-out property <bool> dark;
+    out property <color> ink: dark ? #f5f5f7 : #1b1d24;
+    out property <color> sub: dark ? #b1b4bf : #616572;
+    out property <color> paper: dark ? #222326 : #fff;
+    out property <color> bar: dark ? #27282d : #f8f9fb;
+    out property <color> line: dark ? #3c3d42 : #e0e2e8;
+    out property <color> soft: dark ? #393a40 : #eceef3;
+    out property <color> selected: dark ? #575a64 : #fff;
+    out property <color> stage: dark ? #191a1e : #f0f2f7;
+    out property <color> blue: dark ? #588bff : #3269ef;
+    out property <color> accent: dark ? #98bbff : #2059d7;
+}
+export component Label inherits Text {
+    color: Look.ink;
+    font-size: 13px;
+    vertical-alignment: center;
+    overflow: elide;
+    wrap: no-wrap;
+}
+export component Hint inherits Label { color: Look.sub; font-size: 12px; }
+export component Head inherits Label { font-size: 18px; font-weight: 650; }
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <string> description: label;
+    in property <image> glyph;
+    in property <bool> framed;
+    in property <bool> active;
+    in property <bool> accent;
+    in property <bool> enabled: true;
+    callback pressed;
+    accessible-role: button;
+    accessible-label: description;
+    accessible-action-default => {if root.enabled {root.pressed();}}
+    background: area.pressed ? Look.line : root.accent ? #3269ef : root.active ? Look.selected : area.has-hover || key.has-focus ? Look.soft : framed ? Look.paper : transparent;
+    border-radius: 7px;
+    border-width: key.has-focus || framed ? 1px : 0;
+    border-color: key.has-focus ? Look.blue : Look.line;
+    opacity: enabled ? 1 : 0.4;
+    height: 32px;
+    width: 32px;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        if root.glyph.width > 0: Image {width:16px; height:16px; y:(root.height - self.height)/2; source:root.glyph; colorize:root.accent ? white : Look.ink;}
+        if root.label != "": Label {text: root.label; font-weight:root.active ? 600 : 500; font-size:12px; color:root.accent ? white : Look.ink; horizontal-alignment:center;}
+    }
+    key := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {root.pressed();return accept;}
+            return reject;
+        }
+    }
+    area := TouchArea {enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.pressed();}}
+}
+export component Toggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled;
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-checked:checked;
+    accessible-action-default=>{root.toggled();}
+    height: 44px;
+    Label {x:0;text:root.label;width:parent.width - 48px;}
+    Rectangle {
+        x:parent.width - 36px; y:(parent.height - self.height)/2;
+        width:36px;height:21px;border-radius:11px;
+        background:root.checked ? #3476ff : Look.dark ? #5a5b64 : #c1c4cc;
+        border-width:key.has-focus ? 1px : 0;
+        border-color:Look.ink;
+        Rectangle {
+            width:17px;height:17px;y:2px;
+            x:root.checked ? 17px : 2px;
+            background:white;border-radius:9px;drop-shadow-blur:2px;drop-shadow-color:#0003;
+            animate x {duration:120ms;}
+        }
+    }
+    key := FocusScope {key-pressed(e)=>{if e.text==" " || e.text==Key.Return {root.toggled();return accept;}return reject;}}
+    TouchArea {mouse-cursor:pointer;clicked=>{root.toggled();}}
+}

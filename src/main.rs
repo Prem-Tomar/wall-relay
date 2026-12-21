@@ -1,13 +1,8 @@
 use slint::ComponentHandle;
-
 slint::slint! {
-    export component WallRelay inherits Window {
-        title: "WallRelay";
-        preferred-width: 980px;
-        preferred-height: 680px;
-    }
+    #[edition = "1.19"]
+    export { WallRelay, Monitor, Tile } from "ui/main.slint";
 }
-
 fn main() -> Result<(), slint::PlatformError> {
     WallRelay::new()?.run()
 }

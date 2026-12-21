@@ -1,0 +1,185 @@
+import { ComboBox } from "std-widgets.slint";
+import { Look, Label, Hint, Head, Action, Toggle } from "controls.slint";
+export struct Monitor { name:string, photo:image, cx:float, cy:float, w:float, h:float, laptop:bool, active:bool }
+export struct Tile { name:string, photo:image, active:bool }
+export component WallRelay inherits Window {
+    title: "WallRelay";
+    icon: @image-url("icons/logo.svg");
+    min-width: 820px; min-height: 646px;
+    preferred-width: 984px; preferred-height: 700px;
+    background: Look.paper;
+    default-font-size: 13px;
+    in property <bool> dark;
+    in property <[Monitor]> monitors;
+    in property <float> span-w: 1;
+    in property <float> span-h: 1;
+    in property <string> display-name;
+    in property <string> resolution;
+    in property <bool> portrait;
+    in property <bool> slides;
+    in property <bool> shuffled;
+    in property <bool> paused;
+    in property <bool> login;
+    in property <bool> background-mode;
+    in property <[string]> folders;
+    in property <[Tile]> tiles;
+    in property <string> filename;
+    in property <string> details;
+    in property <string> notice;
+    in property <int> page;
+    in property <int> pages;
+    in property <int> folder-start;
+    in property <int> folder-count;
+    in property <int> total;
+    in-out property <int> frequency;
+    in-out property <bool> prefs;
+    callback action(string, int);
+    changed dark => { Look.dark = root.dark; }
+    property <length> section: min(root.height * 0.49, root.height - 338px);
+    property <length> panel: min(354px,root.width*0.34);
+    stage := Rectangle {
+        height: root.section;
+        background: Look.stage;
+        Image {source:@image-url("icons/dots.svg"); horizontal-tiling:repeat; vertical-tiling:repeat; colorize: Look.dark ? #34353b : #d1d5e1;}
+        property <length> scale: min((self.width - 125px) / max(1,root.span-w),(self.height - 56px)/max(1,root.span-h));
+        for d[i] in root.monitors: Rectangle {
+
+            width: max(24px,min(d.w * stage.scale - 26px, (d.h * stage.scale - 32px)*d.w/d.h));
+            height: self.width*d.h/d.w;
+            x: stage.width/2 + d.cx*stage.scale - self.width/2;
+            y: stage.height/2 + d.cy*stage.scale - self.height/2 - 14px;
+            accessible-role: button; accessible-label:d.name;
+            accessible-action-default=>{root.action("monitor",i);}
+            Rectangle {
+                x:-6px;y:-6px;width:parent.width + 12px;height:parent.height + 12px;
+                border-color:d.active ? Look.blue : hover.has-hover ? Look.sub : transparent;
+                border-width: d.active ? 3px : 1px; border-radius:12px;
+            }
+            Rectangle {
+                background:#17181c; border-radius:8px; drop-shadow-blur:9px;drop-shadow-offset-y:4px;drop-shadow-color:#0003;
+                Rectangle {
+                    x:5px; y:5px; width:parent.width - 10px;height:parent.height - 10px;border-radius:4px;clip:true;
+                    background:@linear-gradient(150deg,#647fbd,#384470 60%,#232b4d);
+                    if d.photo.width > 0: Image {source:d.photo;image-fit:cover;}
+                    if d.photo.width == 0: Image {width:34px;height:34px;source:@image-url("icons/image.svg");colorize:#ffffff70;}
+                    if d.laptop: Rectangle {width:parent.width*0.14;height:6px;y:0px;border-radius:2px;background:#17181c;}
+                    Rectangle {x:8px;y:8px;width:25px;height:25px;background:d.active ? #3269ef : #10122088;border-radius:13px;
+                        Label {text:i+1;color:white;font-weight:650;horizontal-alignment:center;}}
+                }
+            }
+            if !d.laptop: Rectangle {
+                width:min(57px,parent.width*0.32); height:18px; y:parent.height;
+                background:@linear-gradient(180deg,#83858e,#cdced4);
+                Rectangle {width:parent.width*1.7;height:4px;y:15px;background:@linear-gradient(180deg,#e2e4e6,#8b8e97);border-radius:2px;}
+            }
+            if d.laptop: Rectangle {width:parent.width + 24px; height:8px; y:parent.height; background:@linear-gradient(180deg,#dcdde2,#84868b);border-radius:4px;}
+            Hint {y:parent.height + (d.laptop ? 13px : 22px);width:max(68px,parent.width);height:18px;text:d.name;color:d.active ? Look.accent : Look.sub; font-weight:d.active ? 600 : 450;horizontal-alignment:center;}
+            hover := TouchArea {mouse-cursor:pointer;clicked=>{root.action("monitor",i);}}
+        }
+        Action {x:parent.width - 48px;y:12px;glyph:@image-url("icons/gear.svg");description:"Settings";pressed=>{root.prefs=true;}}
+        if root.monitors.length == 0: Label {text:"Waiting for a display…";horizontal-alignment:center;}
+    }
+    config := Rectangle {
+        y: root.section; height:root.height - self.y; width:root.panel;x:0;
+        background:Look.bar;
+        Rectangle {x:parent.width - 1px;width:1px;background:Look.line;}
+        Head {x:24px;y:22px;height:25px;width:parent.width - 48px;text:root.display-name;font-size:20px;}
+        Hint {x:24px;y:50px;height:19px;width:parent.width - 48px;text:root.resolution;}
+        Rectangle {
+            x:21px;y:86px;height:37px;width:parent.width - 42px;
+            background:Look.soft;border-radius:9px;
+            Action {x:3px;y:3px;width:parent.width*0.46 - 3px;height:31px;active:!root.slides;glyph:@image-url("icons/image.svg");label:"Single";pressed=>{root.action("single",0);}}
+            Action {x:parent.width*0.46 + 2px;y:3px;width:parent.width*0.54 - 5px;height:31px;active:root.slides;glyph:@image-url("icons/slides.svg");label:"Slideshow";pressed=>{root.action("slides",0);}}
+        }
+        if root.slides: Rectangle {
+            x:24px;y:137px;width:parent.width - 48px;height:90px;
+            Label {text:"Change every";height:44px;y:0;width:parent.width - 122px;}
+            ComboBox {x:parent.width - 120px;y:5px;width:120px;height:32px;model:["1 minute","5 minutes","15 minutes","30 minutes","1 hour","1 day"];current-index <=> root.frequency;selected(value)=>{root.action("interval",self.current-index);}}
+            Rectangle {y:44px;height:1px;background:Look.line;}
+            Toggle {y:45px;label:"Shuffle";checked:root.shuffled;toggled=>{root.action("shuffle",0);}}
+        }
+        if !root.slides: Rectangle {
+            x:24px;y:143px;height:82px;width:parent.width - 48px;
+            Action {y:0px;width:parent.width;label:"Choose image…";framed:true;glyph:@image-url("icons/image.svg");pressed=>{root.action("choose",0);}}
+            Hint {y:40px;height:23px;text:root.filename;horizontal-alignment:center;}
+        }
+        Rectangle {y:227px;height:1px;x:24px;width:parent.width - 48px;background:Look.line;}
+        Label {x:24px;y:228px;height:44px;text:"Image fit";}
+        Image {x:parent.width - 68px;y:242px;height:16px;width:16px;source:@image-url("icons/crop.svg");colorize:Look.sub;}
+        Hint {x:parent.width - 46px;y:228px;height:44px;text:"Fill";}
+        if root.pages > 1: Rectangle {
+            x:24px;y:parent.height - 53px;width:parent.width - 48px;height:32px;
+            Hint {text:"Page " + (root.page+1) + " of " + root.pages;}
+            Action {x:parent.width - 68px;glyph:@image-url("icons/left.svg");description:"Previous page";enabled:root.page>0;pressed=>{root.action("page",-1);}}
+            Action {x:parent.width - 32px;glyph:@image-url("icons/right.svg");description:"Next page";enabled:root.page+1<root.pages;pressed=>{root.action("page",1);}}
+        }
+    }
+    library := Rectangle {
+        x:root.panel + 24px;y:root.section + 19px;width:root.width - root.panel - 48px;height:root.height - self.y - 15px;
+        Head {x:0px;y:0px;text:"Wallpapers";height:32px;}
+        Action {x:parent.width - 113px;y:0;width:113px;label:"Add folder";glyph:@image-url("icons/add.svg");framed:true;pressed=>{root.action("add",0);}}
+        for folder[i] in root.folders: Rectangle {
+            width:min(165px,library.width*0.39);x:i*(self.width + 7px);y:43px;height:29px;
+            border-radius:7px;background:Look.bar;border-width:1px;border-color:Look.line;
+            Image {x:8px;source:@image-url("icons/folder.svg");height:16px;width:16px;colorize:Look.blue;}
+            Label {x:30px;width:parent.width - 58px;text:folder;font-size:12px;}
+            Action {x:parent.width - 27px;height:26px;width:25px;glyph:@image-url("icons/close.svg");description:"Remove " + folder;pressed=>{root.action("remove",root.folder-start+i);}}
+        }
+        if root.folder-count>2: Action {x:parent.width - 73px;y:42px;width:73px;label:"More ›";framed:true;pressed=>{root.action("folders",0);}}
+        thumbs := Rectangle {
+            x:0;y:88px;height:parent.height - 144px;
+            property <int> cols:root.portrait ? 6 : 3;
+            for item[i] in root.tiles: Rectangle {
+                width:(thumbs.width - (thumbs.cols - 1)*11px)/thumbs.cols;
+                height:root.portrait ? min(thumbs.height,self.width*16/9) : (thumbs.height - 11px)/2;
+                x:mod(i,thumbs.cols)*(self.width + 11px);y:floor(i/thumbs.cols)*(self.height + 11px);
+                accessible-role:button; accessible-label:item.name;accessible-action-default=>{root.action("tile",i);}
+                if item.active || hit.has-hover: Rectangle {
+                    x:-4px;y:-4px;width:parent.width + 8px;height:parent.height + 8px;
+                    border-radius:11px;border-width:2px;border-color:item.active ? Look.blue : Look.sub;
+                }
+                Rectangle {
+                    clip:true;border-radius:8px;background:Look.soft;
+                    Image {source:item.photo;image-fit:cover;}
+                    if item.active: Rectangle {width:21px;height:21px;x:parent.width - 29px;y:parent.height - 29px;border-radius:11px;background:#3269ef;border-width:1.5px;border-color:white;
+                        Image {width:14px;height:14px;source:@image-url("icons/check.svg");colorize:white;}}
+                }
+                hit := TouchArea {mouse-cursor:pointer;clicked=>{root.action("tile",i);}}
+            }
+            if root.total == 0: Rectangle {
+                background:Look.bar;border-radius:10px;
+                Image {width:28px;height:28px;y:parent.height/2 - 38px;source:@image-url("icons/image.svg");colorize:Look.sub;}
+                Label {y:parent.height/2 - 4px;height:24px;text:root.folder-count==0 ? "Add a folder or choose a single image" : "No matching wallpapers";horizontal-alignment:center;}
+                Hint {y:parent.height/2 + 20px;height:20px;horizontal-alignment:center;text:root.portrait ? "Portrait images only" : "Only images matching this display";}
+            }
+        }
+        Label {x:0;y:parent.height - 42px;height:20px;width:parent.width - 124px;text:root.filename;font-weight:600;}
+        Hint {x:0;y:parent.height - 21px;height:19px;width:parent.width - 124px;text:root.details;}
+        if root.slides && root.total>1: Rectangle {
+            y:parent.height - 40px;x:parent.width - 114px;height:34px;width:114px;
+            Action {x:0;glyph:@image-url("icons/back.svg");description:"Previous wallpaper";pressed=>{root.action("previous",0);}}
+            Action {x:40px;glyph:root.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");active:true;framed:true;description:root.paused ? "Resume" : "Pause";pressed=>{root.action("pause",0);}}
+            Action {x:80px;glyph:@image-url("icons/next.svg");description:"Next wallpaper";pressed=>{root.action("next",0);}}
+        }
+    }
+    Rectangle {y:root.section;height:1px;background:Look.line;}
+    if root.prefs: Rectangle {
+        background:#10122055;
+        TouchArea {clicked=>{root.prefs=false;}}
+        Rectangle {
+            width:358px;height:232px;border-radius:14px;background:Look.paper;drop-shadow-color:#0004;drop-shadow-blur:28px;
+            TouchArea {}
+            Head {x:24px;y:21px;height:26px;text:"Settings";}
+            Toggle {x:24px;y:56px;width:310px;label:"Open at login";checked:root.login;toggled=>{root.action("login",0);}}
+            Rectangle {x:24px;y:101px;height:1px;width:310px;background:Look.line;}
+            Toggle {x:24px;y:102px;width:310px;label:"Keep running in menu bar";checked:root.background-mode;toggled=>{root.action("background",0);}}
+            Hint {x:24px;y:166px;height:40px;text:"WallRelay 0.1.0 · GPL-3.0";}
+            Action {x:256px;y:171px;width:78px;label:"Done";accent:true;pressed=>{root.prefs=false;}}
+        }
+    }
+    if root.notice!="": Rectangle {
+        y:14px;width:min(610px,root.width - 126px);height:38px;background:Look.paper;border-radius:9px;drop-shadow-blur:10px;drop-shadow-color:#0003;
+        Label {x:13px;width:parent.width - 52px;text:root.notice;}
+        Action {x:parent.width - 36px;glyph:@image-url("icons/close.svg");description:"Dismiss";pressed=>{root.action("dismiss",0);}}
+    }
+}
