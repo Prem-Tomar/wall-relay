@@ -45,6 +45,8 @@ WallRelay reads subfolders and skips hidden entries. Removing a folder from a pr
 
 ### Display layouts and profiles
 
+WallRelay stays in a resizable window, including when arranging screens. Maximize and full screen are disabled. Minimize and tray preferences still apply.
+
 1. Choose **Identify** to show screen numbers for four seconds. Press Escape to dismiss them sooner. In **Displays**, select a screen by number or click it on the map.
 2. Choose **Arrange displays…** to open the large map. Drag a numbered image to a free edge. The blue outline shows where it will land. For precise positioning, choose the display to move, its neighbor and the alignment, then select **Left**, **Right**, **Above** or **Below**. Unavailable positions are dimmed. Nudge with the arrows, undo a move or line up every screen in a row. **Cancel** discards this arrangement. **Done** returns to Displays with your draft.
 3. Pick a resolution, refresh rate and main display. On Windows you can also rotate, mirror or extend. A mirror follows its source wallpaper. Extend it again to restore independent playback. Choose **Preview changes**, check the physical screens and select **Keep changes** within 15 seconds. Choose **Revert** or let the timer expire to undo the changes.

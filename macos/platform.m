@@ -206,8 +206,13 @@ void wr_background(void) {
 void wr_activate(void) {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp activateIgnoringOtherApps:YES];
-    for (NSWindow *win in NSApp.windows)
-        if ([win.title isEqual:@"WallRelay"]) [win makeKeyAndOrderFront:nil];
+    for (NSWindow *win in NSApp.windows) {
+        if (![win.title isEqual:@"WallRelay"]) continue;
+        NSWindowCollectionBehavior behavior = win.collectionBehavior;
+        behavior &= ~(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary);
+        win.collectionBehavior = behavior | NSWindowCollectionBehaviorFullScreenNone;
+        [win makeKeyAndOrderFront:nil];
+    }
 }
 @interface WRMenu : NSObject <NSApplicationDelegate>
 @property(strong) NSStatusItem *item;

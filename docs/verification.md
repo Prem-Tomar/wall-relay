@@ -11,7 +11,7 @@ Results from 21 December 2026 follow the [desktop roadmap](https://github.com/Pr
 | Apple silicon (#22) | Packaging script passed a shell syntax check on Windows | Build natively, confirm arm64 with lipo, repeat the Mac tests, check scaled modes |
 | Windows 11 ARM64 (#23) | Cross-compiled the desktop app, checked the ARM64 PE machine type and packaged it | Install and run on ARM64 hardware, verify driver behavior and both renderers |
 
-The x64 install test disabled optional shortcuts and startup. Windows executables and installers are unsigned. The installer contains the desktop app and license. The Go CLI has its own development and verification path.
+The x64 install test disabled optional shortcuts and startup. For the windowed build, an isolated installer ID and temporary folder kept the running application untouched. The installed executable matched the release file byte for byte and uninstalled cleanly. Windows executables and installers are unsigned. The installer contains the desktop app and license. The Go CLI has its own development and verification path.
 
 ## Reproduce the automated checks
 
@@ -29,6 +29,7 @@ These single-run measurements include startup and loading generated photos. They
 | Discovery and recovery (#1–4) | Real enumeration found a 3840 × 2400 laptop panel and three 3840 × 2160 external monitors. Simulations rejected duplicate identities, restored rejected previews and rolled back an expired preview. |
 | Modes and layouts (#5–10) | Simulated checks distinguished HiDPI variants, detected substituted refresh rates, invalid spacing and missing modes, preserved an independent third screen during mirror preview and rejected an incompatible mirror. |
 | Arrangement (#8) | The four-display test dragged a 3840 × 2160 screen 890 pixels into a 3840 × 2400 laptop. It snapped to the laptop’s right edge. Occupied sides and invalid nudges were disabled. Undo, row layout, Cancel, Done and Revert preserved the expected positions. Compare `stacked.png` and `arrange.png` in the snapshot folder. |
+| Window behavior (#15) | On both renderers, the Windows title bar allowed minimizing and resizing. The maximize command and title bar double-click left the window at normal size on launch, after tray restore and inside Arrange. The packaged x64 app also stayed windowed when launched with `SLINT_FULLSCREEN=1`. |
 | Playback and profiles (#11–16) | Simulations exercised orientation filtering, previous and next, pause, close and reopen, shortcut assignment, profile persistence, Work → Gaming → Work, loss of a saved photo during confirmation and reconnect after device reordering. |
 | Desktop commands (#24) | The packaged x64 app served 11 simultaneous discovery requests and rejected a detached target. The session marker disappeared on exit. Simulations covered malformed data, version errors and expiry after a client left a preview. |
 | Hardware investigations (#17–18) | Windows reported HDR available on two displays and unsupported on two. The brightness query is opt-in and was not exercised on hardware. Neither control writes a hardware setting. |

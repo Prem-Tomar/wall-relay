@@ -167,6 +167,9 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
 }
 
 fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
+    if matches!(step, 0 | 5 | 22) {
+        check_windowed(app.ui.as_ref().unwrap().window())?;
+    }
     if !app.notice.is_empty() {
         return Err(app.notice.clone().into());
     }
@@ -499,6 +502,56 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
                 "Verified playback, window reopening, display editing, four-screen snapping, profile save, revert, timeout and confirmation."
             );
             slint::quit_event_loop()?;
+        }
+    }
+    Ok(())
+}
+
+// Check the main window, a fresh tray restore and the Arrange screen.
+fn check_windowed(window: &slint::Window) -> Result<(), Box<dyn Error>> {
+    use slint::winit_030::{WinitWindowAccessor, winit::window::WindowButtons};
+    let controls =
+        window.with_winit_window(|native| (native.is_resizable(), native.enabled_buttons()));
+    if controls != Some((true, WindowButtons::MINIMIZE | WindowButtons::CLOSE))
+        || window.is_maximized()
+        || window.is_fullscreen()
+    {
+        return Err(format!(
+            "Unexpected controls {controls:?}, maximized {}, full screen {}",
+            window.is_maximized(),
+            window.is_fullscreen()
+        )
+        .into());
+    }
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::{HWND, WPARAM},
+            UI::WindowsAndMessaging::*,
+        };
+        let handle = window.window_handle();
+        let RawWindowHandle::Win32(raw) = handle.window_handle()?.as_raw() else {
+            return Err("Expected a Windows window handle.".into());
+        };
+        let hwnd = HWND(raw.hwnd.get() as _);
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            if style & WS_MAXIMIZEBOX.0 != 0
+                || style & WS_THICKFRAME.0 == 0
+                || style & WS_MINIMIZEBOX.0 == 0
+            {
+                return Err(format!("Unexpected Windows title bar flags {style:#x}.").into());
+            }
+            for (message, command) in [
+                (WM_SYSCOMMAND, SC_MAXIMIZE),
+                (WM_NCLBUTTONDBLCLK, HTCAPTION),
+            ] {
+                let _ = SendMessageW(hwnd, message, Some(WPARAM(command as usize)), None);
+                if IsZoomed(hwnd).as_bool() {
+                    return Err(format!("Maximize accepted via message {message:#x}.").into());
+                }
+            }
         }
     }
     Ok(())

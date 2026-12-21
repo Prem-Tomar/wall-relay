@@ -12,7 +12,7 @@ ui-test = ["dep:png", "windows/Win32_System_ProcessStatus", "windows/Win32_Syste
 
 [dependencies]
 png = { version = "0.18", optional = true }
-slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-femtovg", "renderer-software"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "unstable-winit-030", "renderer-femtovg", "renderer-software"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "2"

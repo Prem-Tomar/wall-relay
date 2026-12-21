@@ -4,6 +4,8 @@ import { Arrangement, Monitor, DropTarget } from "arrange.slint";
 export struct Tile { name:string, photo:image, active:bool }
 export component WallRelay inherits Window {
     title: "WallRelay";
+    changed full-screen => { if root.full-screen { root.full-screen = false; } }
+    changed maximized => { if root.maximized { root.maximized = false; } }
     icon: @image-url("icons/logo.svg");
     min-width: 820px; min-height: 646px;
     preferred-width: 984px; preferred-height: 700px;
@@ -12,7 +14,7 @@ export component WallRelay inherits Window {
     in property <bool> dark;
     in property <[Monitor]> monitors;
     in property <[string]> display-names;
-    in property <int> display-index;
+    in-out property <int> display-index;
     in property <float> span-w: 1;
     in property <float> span-h: 1;
     in property <int> gutters;
@@ -21,8 +23,8 @@ export component WallRelay inherits Window {
     in property <bool> can-undo;
     in property <bool> connected;
     in property <[string]> reference-names;
-    in property <int> reference-index;
-    in property <int> alignment-index;
+    in-out property <int> reference-index;
+    in-out property <int> alignment-index;
     in property <[bool]> free-edges;
     in property <[bool]> free-nudges;
     in property <string> display-name;
@@ -63,10 +65,10 @@ export component WallRelay inherits Window {
     in property <[string]> rates;
     in property <[string]> mirror-names;
     in property <[string]> setups;
-    in property <int> size-index;
-    in property <int> rate-index;
-    in property <int> turn-index;
-    in property <int> mirror-index;
+    in-out property <int> size-index;
+    in-out property <int> rate-index;
+    in-out property <int> turn-index;
+    in-out property <int> mirror-index;
     in property <string> mode-info;
     in property <string> coordinates;
     in property <string> plan;
@@ -75,7 +77,7 @@ export component WallRelay inherits Window {
     in property <bool> changed-layout;
     in property <int> countdown;
     in property <bool> restore-setup;
-    in property <int> setup-index;
+    in-out property <int> setup-index;
     in-out property <string> setup-name;
     callback snap(int,int,int,int) -> DropTarget;
     callback drag(int, DropTarget);
@@ -234,7 +236,7 @@ export component WallRelay inherits Window {
             x:0;width:root.panel;background:Look.bar;
             if root.workspace==2: Head {x:24px;y:23px;height:26px;width:parent.width - 48px;text:"Saved profiles";}
             if root.workspace==1: Rectangle {
-                ComboBox {x:24px;y:15px;height:34px;width:parent.width - 48px;model:root.display-names;current-index:root.display-index;selected(v)=>{root.action("monitor",self.current-index);}}
+                ComboBox {x:24px;y:15px;height:34px;width:parent.width - 48px;model:root.display-names;current-index <=> root.display-index;selected(v)=>{root.action("monitor",self.current-index);}}
                 Hint {x:24px;y:55px;height:22px;width:parent.width - 48px;text:root.mode-info;}
                 Label {x:24px;y:93px;height:24px;text:root.coordinates;}
                 Action {x:24px;y:137px;width:parent.width - 48px;enabled:root.can-arrange;framed:true;label:"Arrange displays…";pressed=>{root.action("arrange",0);}}
@@ -243,7 +245,7 @@ export component WallRelay inherits Window {
                 if !root.windows: Hint {x:24px;y:parent.height - 67px;height:46px;width:parent.width - 48px;wrap:word-wrap;text:"Use macOS Display Settings for rotation and mirroring.";}
             }
             if root.workspace==2: Rectangle {
-                ComboBox {x:24px;y:68px;width:parent.width - 48px;height:36px;model:root.setups;current-index:root.setup-index;selected(v)=>{root.action("load",self.current-index);}}
+                ComboBox {x:24px;y:68px;width:parent.width - 48px;height:36px;model:root.setups;current-index <=> root.setup-index;selected(v)=>{root.action("load",self.current-index);}}
                 LineEdit {x:24px;y:124px;width:parent.width - 48px;height:36px;placeholder-text:"New profile name";text <=> root.setup-name;}
                 Action {x:24px;y:175px;width:parent.width - 48px;framed:true;label:"Save current desktop";pressed=>{root.action("save-setup",0);}}
                 Action {x:24px;y:222px;width:(parent.width - 58px)/2;framed:true;label:"Rename";enabled:root.setup-index>0;pressed=>{root.action("rename",0);}}
@@ -255,10 +257,10 @@ export component WallRelay inherits Window {
             if root.workspace==1: Rectangle {
                 Head {x:28px;y:23px;height:26px;text:"Display settings";}
                 for title[i] in ["Resolution", "Refresh rate", "Rotation", "Desktop"]: Label {x:28px;y:65px + i*44px;height:34px;text:title;}
-                ComboBox {x:164px;y:65px;width:parent.width - 192px;height:34px;enabled:root.mirror-index==0;model:root.sizes;current-index:root.size-index;selected(v)=>{root.action("size",self.current-index);}}
-                ComboBox {x:164px;y:109px;width:parent.width - 192px;height:34px;model:root.rates;current-index:root.rate-index;selected(v)=>{root.action("rate",self.current-index);}}
-                ComboBox {x:164px;y:153px;width:parent.width - 192px;height:34px;model:["0°","90°","180°","270°"];current-index:root.turn-index;enabled:root.windows && root.mirror-index==0;selected(v)=>{root.action("rotate",self.current-index);}}
-                ComboBox {x:164px;y:197px;width:parent.width - 192px;height:34px;enabled:root.windows;model:root.mirror-names;current-index:root.mirror-index;selected(v)=>{root.action("mirror",self.current-index);}}
+                ComboBox {x:164px;y:65px;width:parent.width - 192px;height:34px;enabled:root.mirror-index==0;model:root.sizes;current-index <=> root.size-index;selected(v)=>{root.action("size",self.current-index);}}
+                ComboBox {x:164px;y:109px;width:parent.width - 192px;height:34px;model:root.rates;current-index <=> root.rate-index;selected(v)=>{root.action("rate",self.current-index);}}
+                ComboBox {x:164px;y:153px;width:parent.width - 192px;height:34px;model:["0°","90°","180°","270°"];current-index <=> root.turn-index;enabled:root.windows && root.mirror-index==0;selected(v)=>{root.action("rotate",self.current-index);}}
+                ComboBox {x:164px;y:197px;width:parent.width - 192px;height:34px;enabled:root.windows;model:root.mirror-names;current-index <=> root.mirror-index;selected(v)=>{root.action("mirror",self.current-index);}}
                 Hint {x:28px;y:237px;width:parent.width - 56px;height:30px;
                     text: !root.connected && root.can-arrange ? "Open Arrange displays to fix gaps or overlaps."
                         : root.mirror-index>0 ? "Mirrored displays share the source wallpaper."
@@ -278,9 +280,9 @@ export component WallRelay inherits Window {
     if !root.arranging: Rectangle {y:root.section;height:1px;background:Look.line;}
     if root.arranging: Arrangement {
         monitors: root.monitors; span-w: root.span-w; span-h: root.span-h;
-        names: root.display-names; selected: root.display-index;
-        references: root.reference-names; reference: root.reference-index;
-        alignment: root.alignment-index; coordinates: root.coordinates;
+        names: root.display-names; selected <=> root.display-index;
+        references: root.reference-names; reference <=> root.reference-index;
+        alignment <=> root.alignment-index; coordinates: root.coordinates;
         can-undo: root.can-undo; connected: root.connected; free-edges: root.free-edges;
         free-nudges: root.free-nudges;
         action(name,index) => {root.action(name,index);}

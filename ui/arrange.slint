@@ -50,10 +50,10 @@ export component Arrangement inherits Rectangle {
     in property <float> span-w;
     in property <float> span-h;
     in property <[string]> names;
-    in property <int> selected;
+    in-out property <int> selected;
     in property <[string]> references;
-    in property <int> reference;
-    in property <int> alignment;
+    in-out property <int> reference;
+    in-out property <int> alignment;
     in property <[bool]> free-edges;
     in property <[bool]> free-nudges;
     in property <bool> connected;
@@ -139,19 +139,19 @@ export component Arrangement inherits Rectangle {
         Hint {x: 24px; y: 13px; height: 20px; text: "Move display";}
         ComboBox {
             x: 24px; y: 36px; height: 34px; width: footer.selector;
-            model: root.names; current-index: root.selected;
+            model: root.names; current-index <=> root.selected;
             selected(v) => {root.action("arrange-select",self.current-index);}
         }
         Hint {x: 36px + footer.selector; y: 13px; height: 20px; text: "Relative to";}
         ComboBox {
             x: 36px + footer.selector; y: 36px; height: 34px; width: footer.selector;
-            model: root.references; current-index: root.reference;
+            model: root.references; current-index <=> root.reference;
             selected(v) => {root.action("arrange-reference",self.current-index);}
         }
         Hint {x: parent.width - 442px; y: 13px; height: 20px; text: "Align";}
         ComboBox {
             x: parent.width - 442px; y: 36px; height: 34px; width: 128px;
-            model: ["Top / left","Centers","Bottom / right"]; current-index: root.alignment;
+            model: ["Top / left","Centers","Bottom / right"]; current-index <=> root.alignment;
             selected(v) => {root.action("arrange-align",self.current-index);}
         }
         Hint {x: parent.width - 300px; y: 13px; height: 20px; text: "Place on a free edge";}

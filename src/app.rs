@@ -120,8 +120,44 @@ pub fn run(
 
 impl App {
     fn open(&mut self) -> Result<(), slint::PlatformError> {
+        use slint::winit_030::{
+            EventResult, WinitWindowAccessor,
+            winit::{event::WindowEvent, window::WindowButtons},
+        };
         if self.ui.is_none() {
             let ui = WallRelay::new()?;
+            // The backend can recreate its native window and enable maximize
+            // when it applies the resize constraints. Check the current handle.
+            let mut configured = None;
+            let weak = ui.as_weak();
+            ui.window().on_winit_window_event(move |window, event| {
+                if matches!(
+                    event,
+                    WindowEvent::Focused(true)
+                        | WindowEvent::RedrawRequested
+                        | WindowEvent::Resized(_)
+                ) {
+                    window.with_winit_window(|native| {
+                        if configured != Some(native.id()) {
+                            configured = Some(native.id());
+                            native.set_enabled_buttons(
+                                WindowButtons::MINIMIZE | WindowButtons::CLOSE,
+                            );
+                            if let Some(ui) = weak.upgrade() {
+                                #[cfg(windows)]
+                                if let Err(e) =
+                                    platform::window_options(window, !ui.get_show_taskbar())
+                                {
+                                    ui.set_notice(e.to_string().into());
+                                }
+                                #[cfg(target_os = "macos")]
+                                platform::activate(ui.window());
+                            }
+                        }
+                    });
+                }
+                EventResult::Propagate
+            });
             ui.on_snap(|i, x, y, r| {
                 APP.with_borrow(|app| {
                     app.as_ref()
@@ -146,13 +182,11 @@ impl App {
         }
         self.render();
         let ui = self.ui.as_ref().unwrap();
+        // Reset any inherited full-screen preference before the first frame.
+        ui.window().set_fullscreen(false);
+        ui.window().set_maximized(false);
         ui.show()?;
         platform::activate(ui.window());
-        #[cfg(windows)]
-        if let Err(e) = platform::window_options(ui.window(), self.config.hide_taskbar) {
-            self.notice = e.to_string();
-            self.render();
-        }
         Ok(())
     }
 

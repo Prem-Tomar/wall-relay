@@ -242,6 +242,12 @@ unsafe extern "system" fn window_events(
     _: usize,
 ) -> LRESULT {
     unsafe {
+        // Also reject system-menu and keyboard maximize commands.
+        if (msg == WM_SYSCOMMAND && wp.0 & 0xfff0 == SC_MAXIMIZE as usize)
+            || (msg == WM_NCLBUTTONDBLCLK && wp.0 == HTCAPTION as usize)
+        {
+            return LRESULT(0);
+        }
         if msg == WM_SIZE && wp.0 == SIZE_MINIMIZED as usize {
             wr_event(9);
         } else if msg == WM_NCDESTROY {
