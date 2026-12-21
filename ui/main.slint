@@ -38,12 +38,12 @@ export component WallRelay inherits Window {
     property <length> section: min(root.height * 0.49, root.height - 338px);
     property <length> panel: min(354px,root.width*0.34);
     stage := Rectangle {
+        y:0px;
         height: root.section;
         background: Look.stage;
-        Image {source:@image-url("icons/dots.svg"); horizontal-tiling:repeat; vertical-tiling:repeat; colorize: Look.dark ? #34353b : #d1d5e1;}
+        Image {width:100%;height:100%;image-fit:preserve;source:@image-url("icons/dots.svg"); horizontal-tiling:repeat; vertical-tiling:repeat; colorize: Look.dark ? #34353b : #d1d5e1;}
         property <length> scale: min((self.width - 125px) / max(1,root.span-w),(self.height - 56px)/max(1,root.span-h));
         for d[i] in root.monitors: Rectangle {
-
             width: max(24px,min(d.w * stage.scale - 26px, (d.h * stage.scale - 32px)*d.w/d.h));
             height: self.width*d.h/d.w;
             x: stage.width/2 + d.cx*stage.scale - self.width/2;
@@ -93,7 +93,7 @@ export component WallRelay inherits Window {
         }
         if root.slides: Rectangle {
             x:24px;y:137px;width:parent.width - 48px;height:90px;
-            Label {text:"Change every";height:44px;y:0;width:parent.width - 122px;}
+            Label {x:0px;text:"Change every";height:44px;y:0;width:parent.width - 122px;}
             ComboBox {x:parent.width - 120px;y:5px;width:120px;height:32px;model:["1 minute","5 minutes","15 minutes","30 minutes","1 hour","1 day"];current-index <=> root.frequency;selected(value)=>{root.action("interval",self.current-index);}}
             Rectangle {y:44px;height:1px;background:Look.line;}
             Toggle {y:45px;label:"Shuffle";checked:root.shuffled;toggled=>{root.action("shuffle",0);}}
@@ -109,7 +109,7 @@ export component WallRelay inherits Window {
         Hint {x:parent.width - 46px;y:228px;height:44px;text:"Fill";}
         if root.pages > 1: Rectangle {
             x:24px;y:parent.height - 53px;width:parent.width - 48px;height:32px;
-            Hint {text:"Page " + (root.page+1) + " of " + root.pages;}
+            Hint {x:0px;text:"Page " + (root.page+1) + " of " + root.pages;}
             Action {x:parent.width - 68px;glyph:@image-url("icons/left.svg");description:"Previous page";enabled:root.page>0;pressed=>{root.action("page",-1);}}
             Action {x:parent.width - 32px;glyph:@image-url("icons/right.svg");description:"Next page";enabled:root.page+1<root.pages;pressed=>{root.action("page",1);}}
         }
