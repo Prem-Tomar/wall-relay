@@ -109,6 +109,16 @@ impl App {
             ui.set_tiles(Default::default());
             ui.set_folders(Default::default());
             ui.set_display_name("No active display".into());
+            ui.set_display_names(Default::default());
+            ui.set_display_index(-1);
+            ui.set_sizes(Default::default());
+            ui.set_rates(Default::default());
+            ui.set_changed_layout(false);
+            ui.set_can_read_brightness(false);
+            ui.set_mode_info(Default::default());
+            ui.set_coordinates(Default::default());
+            ui.set_mirror_names(Default::default());
+            ui.set_countdown(0);
             ui.set_resolution(Default::default());
             ui.set_details(Default::default());
             ui.set_filename(Default::default());
@@ -149,17 +159,29 @@ impl App {
         let monitors = screens
             .iter()
             .map(|s| {
-                let p = &self.config.displays[&s.key];
-                let player = &self.players[&s.key];
+                let mirror = if ui.get_workspace() > 0 {
+                    self.editor
+                        .draft
+                        .get(&s.key)
+                        .and_then(|p| p.mirror.as_ref())
+                } else {
+                    s.caps.mirror.as_ref()
+                };
+                let source = mirror
+                    .and_then(|key| screens.iter().find(|d| d.key == *key))
+                    .unwrap_or(s);
+                let p = &self.config.displays[&source.key];
+                let player = &self.players[&source.key];
                 let path = player
                     .current(p)
                     .map(|i| &player.items[i].path)
-                    .unwrap_or(&s.desktop);
+                    .unwrap_or(&source.desktop);
                 wanted.push(path.clone());
                 Monitor {
                     name: s.name.as_str().into(),
                     laptop: s.builtin,
-                    active: s.key == self.selected,
+                    active: s.key == self.selected
+                        || (ui.get_workspace() == 0 && source.key == self.selected),
                     cx: s.x + (s.w - left - right) / 2.,
                     cy: s.y + (s.h - top - bottom) / 2.,
                     w: s.w,

@@ -34,10 +34,12 @@ static NSString *identifier(NSScreen *screen) {
 
 static NSDictionary *modeInfo(CGDisplayModeRef mode) {
     return @{@"width":@(CGDisplayModeGetWidth(mode)), @"height":@(CGDisplayModeGetHeight(mode)),
+        @"pixels":@[@(CGDisplayModeGetPixelWidth(mode)), @(CGDisplayModeGetPixelHeight(mode))],
         @"millihz":@(llround(CGDisplayModeGetRefreshRate(mode)*1000))};
 }
 static NSArray *desktopModes(CGDirectDisplayID display) {
-    return CFBridgingRelease(CGDisplayCopyAllDisplayModes(display,NULL)) ?: @[];
+    NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes:@YES};
+    return CFBridgingRelease(CGDisplayCopyAllDisplayModes(display,(__bridge CFDictionaryRef)options)) ?: @[];
 }
 
 char *wr_displays(void) {

@@ -147,18 +147,26 @@ impl App {
         }
     }
 
-    fn modes(&self) -> (Vec<(u32, u32)>, Vec<u32>) {
+    fn modes(&self) -> (Vec<layout::Mode>, Vec<u32>) {
         let Some(s) = self.screens.iter().find(|s| s.key == self.selected) else {
             return Default::default();
         };
         let Some(p) = self.editor.draft.get(&self.selected) else {
             return Default::default();
         };
-        let modes = layout::supported(s, p.rotation);
-        let sizes: BTreeSet<_> = modes.iter().map(|m| (m.width, m.height)).collect();
+        let mut modes = layout::supported(s, p.rotation);
+        for other in &self.screens {
+            if let Some(member) = self.editor.draft.get(&other.key)
+                && member.mirror.as_ref() == Some(&s.key)
+            {
+                let supported = layout::supported(other, member.rotation);
+                modes.retain(|m| supported.iter().any(|v| v.size() == m.size()));
+            }
+        }
+        let sizes: BTreeSet<_> = modes.iter().map(|m| m.size()).collect();
         let rates = modes
             .iter()
-            .filter(|m| (m.width, m.height) == (p.mode.width, p.mode.height))
+            .filter(|m| m.size() == p.mode.size())
             .map(|m| m.millihz)
             .collect();
         (sizes.into_iter().rev().collect(), rates)
@@ -169,11 +177,23 @@ impl App {
             return;
         };
         let (sizes, rates) = self.modes();
-        ui.set_sizes(strings(sizes.iter().map(|(w, h)| format!("{w} × {h}"))));
+        ui.set_display_names(strings(
+            self.screens
+                .iter()
+                .enumerate()
+                .map(|(i, s)| format!("{} · {}", i + 1, s.name)),
+        ));
+        ui.set_display_index(
+            self.screens
+                .iter()
+                .position(|s| s.key == self.selected)
+                .map_or(-1, |i| i as i32),
+        );
+        ui.set_sizes(strings(sizes.iter().map(|m| m.label(screen.caps.scale))));
         ui.set_size_index(
             sizes
                 .iter()
-                .position(|&s| s == (p.mode.width, p.mode.height))
+                .position(|&s| s == p.mode.size())
                 .map_or(-1, |i| i as i32),
         );
         ui.set_rates(strings(rates.iter().map(|&r| {
@@ -461,7 +481,7 @@ impl App {
                     .clone();
                 match name {
                     "size" => {
-                        let &(w, h) = sizes.get(i).ok_or("Unsupported resolution.")?;
+                        let size = *sizes.get(i).ok_or("Unsupported resolution.")?;
                         let screen = self
                             .screens
                             .iter()
@@ -469,7 +489,7 @@ impl App {
                             .ok_or("Disconnected.")?;
                         p.mode = layout::supported(screen, p.rotation)
                             .into_iter()
-                            .filter(|m| (m.width, m.height) == (w, h))
+                            .filter(|m| m.size() == size)
                             .min_by_key(|m| m.millihz.abs_diff(p.mode.millihz))
                             .ok_or("Unsupported mode.")?;
                     }
@@ -517,6 +537,28 @@ impl App {
                             {
                                 return Err("Choose an independent source screen.".into());
                             }
+                            let member = self
+                                .screens
+                                .iter()
+                                .find(|s| s.key == key)
+                                .ok_or("Display disconnected.")?;
+                            let sizes = layout::supported(member, p.rotation);
+                            let source_mode = draft[&source.key].mode;
+                            if !sizes.iter().any(|m| m.size() == source_mode.size()) {
+                                let source_modes =
+                                    layout::supported(source, draft[&source.key].rotation);
+                                let compatible = source_modes
+                                    .iter()
+                                    .rev()
+                                    .find(|m| sizes.iter().any(|v| v.size() == m.size()));
+                                return Err(match compatible {
+                                    Some(m) => format!(
+                                        "Set the source to {} before mirroring.",
+                                        m.label(None)
+                                    ),
+                                    None => "These screens have no shared resolution.".into(),
+                                });
+                            }
                             if p.x == 0 && p.y == 0 {
                                 layout::make_main(draft, &source.key);
                             }
@@ -527,6 +569,17 @@ impl App {
                 }
                 draft.insert(key, p);
                 layout::sync_mirrors(draft);
+                for member in &self.screens {
+                    if let Some(q) = draft.get_mut(&member.key)
+                        && q.mirror.is_some()
+                        && let Some(mode) = layout::supported(member, q.rotation)
+                            .into_iter()
+                            .filter(|m| m.size() == q.mode.size())
+                            .min_by_key(|m| m.millihz.abs_diff(q.mode.millihz))
+                    {
+                        q.mode = mode;
+                    }
+                }
             }
         }
         Ok(())

@@ -245,12 +245,17 @@ impl App {
                 self.scanning = false;
                 self.pending_restore = None;
                 self.screens.clear();
+                self.selected.clear();
+                self.editor.draft.clear();
+                self.editor.chosen.clear();
                 self.players.clear();
                 self.notice = "Ambiguous display IDs. Reconnect the displays to resume.".into();
                 self.render();
                 return;
             }
             Err(e) => {
+                self.clock.stop();
+                drop(self.scan.start());
                 self.scanning = false;
                 self.notice = e;
                 self.render();
@@ -276,6 +281,15 @@ impl App {
                 .unwrap_or_default();
             self.page = 0;
             self.folder_start = 0;
+        }
+        if self.ui.as_ref().is_some_and(|u| u.get_workspace() == 0)
+            && let Some(source) = self
+                .screens
+                .iter()
+                .find(|d| d.key == self.selected)
+                .and_then(|d| d.caps.mirror.clone())
+        {
+            self.selected = source;
         }
         self.players.clear();
         for screen in &self.screens {
@@ -450,6 +464,18 @@ impl App {
             self.update();
             return;
         }
+        if name == "workspace"
+            && index == 0
+            && let Some(source) = self
+                .screens
+                .iter()
+                .find(|d| d.key == self.selected)
+                .and_then(|d| d.caps.mirror.clone())
+        {
+            self.selected = source;
+            self.folder_start = 0;
+            self.reveal();
+        }
         if self.workspace_action(name, index) {
             self.update();
             return;
@@ -482,7 +508,11 @@ impl App {
             }
             "monitor" => {
                 if let Some(d) = self.screens.get(index as usize) {
-                    self.selected = d.key.clone();
+                    self.selected = if self.ui.as_ref().is_some_and(|u| u.get_workspace() == 0) {
+                        d.caps.mirror.as_ref().unwrap_or(&d.key).clone()
+                    } else {
+                        d.key.clone()
+                    };
                     self.folder_start = 0;
                     self.reveal();
                 }

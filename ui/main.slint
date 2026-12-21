@@ -11,6 +11,8 @@ export component WallRelay inherits Window {
     default-font-size: 13px;
     in property <bool> dark;
     in property <[Monitor]> monitors;
+    in property <[string]> display-names;
+    in property <int> display-index;
     in property <float> span-w: 1;
     in property <float> span-h: 1;
     in property <string> display-name;
@@ -224,8 +226,9 @@ export component WallRelay inherits Window {
         y:root.section;height:root.height - self.y;
         Rectangle {
             x:0;width:root.panel;background:Look.bar;
-            Head {x:24px;y:23px;height:26px;width:parent.width - 48px;text:root.workspace==1 ? root.display-name : "Saved profiles";}
+            if root.workspace==2: Head {x:24px;y:23px;height:26px;width:parent.width - 48px;text:"Saved profiles";}
             if root.workspace==1: Rectangle {
+                ComboBox {x:24px;y:15px;height:34px;width:parent.width - 48px;model:root.display-names;current-index:root.display-index;selected(v)=>{root.action("monitor",self.current-index);}}
                 Hint {x:24px;y:55px;height:22px;width:parent.width - 48px;text:root.mode-info;}
                 Label {x:24px;y:93px;height:24px;text:root.coordinates;}
                 Hint {x:24px;y:123px;height:24px;text:"Drag a screen or adjust its position.";}

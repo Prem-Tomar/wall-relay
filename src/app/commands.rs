@@ -135,7 +135,8 @@ fn propose(layout: &mut layout::Layout, r: &Request) -> Result<(), String> {
             }
             "x" => p.x = v.parse().map_err(|_| "Invalid x.")?,
             "y" => p.y = v.parse().map_err(|_| "Invalid y.")?,
-            "primary" => {}
+            "primary" if v == "true" => {}
+            "primary" => return Err("Use true to make this display primary.".into()),
             "left-of" | "right-of" | "above" | "below" => {
                 if relative.is_some() || v == key {
                     return Err("Choose one different reference display.".into());
@@ -146,6 +147,9 @@ fn propose(layout: &mut layout::Layout, r: &Request) -> Result<(), String> {
         }
     }
     if let Some((direction, id)) = relative {
+        if r.options.contains_key("x") || r.options.contains_key("y") {
+            return Err("Choose either coordinates or a relative position.".into());
+        }
         let other = layout.get(id).ok_or("Unknown reference display.")?.clone();
         let p = layout.get_mut(key).unwrap();
         p.x = other.x;
@@ -268,6 +272,28 @@ impl App {
                     profile = Some(r.name);
                 } else {
                     propose(&mut draft, &r)?;
+                    let screen = self
+                        .screens
+                        .iter()
+                        .find(|s| s.key == r.target)
+                        .ok_or("Missing display.")?;
+                    let p = draft.get_mut(&r.target).unwrap();
+                    if r.options.contains_key("resolution") && p.mode.pixels.is_some() {
+                        let mut matches =
+                            layout::supported(screen, p.rotation)
+                                .into_iter()
+                                .filter(|m| {
+                                    (m.width, m.height, m.millihz)
+                                        == (p.mode.width, p.mode.height, p.mode.millihz)
+                                });
+                        let first = matches.next().ok_or("Unsupported display mode.")?;
+                        if matches.next().is_some() {
+                            return Err(
+                                "Multiple scaling options match. Choose one in Displays.".into()
+                            );
+                        }
+                        p.mode = first;
+                    }
                 }
                 layout::validate(&draft, &self.screens)?;
                 if r.dry_run {

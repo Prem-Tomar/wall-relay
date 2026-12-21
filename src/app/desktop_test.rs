@@ -54,6 +54,7 @@ fn screen(name: &str, x: f32, w: f32, h: f32, width: u32, height: u32, builtin: 
                 width,
                 height,
                 millihz: 60000,
+                pixels: None,
             };
             crate::layout::Capabilities {
                 current,

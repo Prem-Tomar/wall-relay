@@ -198,6 +198,7 @@ pub(super) fn details() -> Result<Names> {
         let current = Mode {
             width: source.width,
             height: source.height,
+            pixels: None,
             millihz: (u64::from(rate.Numerator) * 1000)
                 .checked_div(u64::from(rate.Denominator))
                 .unwrap_or(0) as u32,
@@ -242,6 +243,7 @@ pub(super) fn details() -> Result<Names> {
                         modes.insert(Mode {
                             width: dm.dmPelsWidth,
                             height: dm.dmPelsHeight,
+                            pixels: None,
                             millihz: dm.dmDisplayFrequency.saturating_mul(1000),
                         });
                     }

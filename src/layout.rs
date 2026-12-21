@@ -7,12 +7,32 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Mode {
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<[u32; 2]>,
     pub millihz: u32,
 }
 impl Mode {
+    pub fn size(self) -> Self {
+        Self { millihz: 0, ..self }
+    }
+    pub fn label(self, scale: Option<u32>) -> String {
+        let (w, h) = (self.width, self.height);
+        match (self.pixels, scale) {
+            (Some([x, y]), _) if (x, y) != (w, h) => format!("{w} × {h} · HiDPI {x} × {y} px"),
+            (None, Some(s)) if s > 0 && s != 100 => format!(
+                "{w} × {h} px · {} × {} logical",
+                (w * 100 + s / 2) / s,
+                (h * 100 + s / 2) / s
+            ),
+            _ => format!("{w} × {h} px"),
+        }
+    }
     pub fn rotated(mut self, from: u32, to: u32) -> Self {
         if (from / 90) % 2 != (to / 90) % 2 {
             std::mem::swap(&mut self.width, &mut self.height);
+            if let Some(px) = &mut self.pixels {
+                px.swap(0, 1);
+            }
         }
         self
     }
@@ -61,6 +81,7 @@ pub fn current(screens: &[Display]) -> Layout {
                 Mode {
                     width: s.width,
                     height: s.height,
+                    pixels: None,
                     millihz: 0,
                 }
             };
@@ -173,6 +194,7 @@ pub fn verify_applied(draft: &Layout, screens: &[Display]) -> Result<(), String>
             .ok_or("A display disconnected during preview.")?;
         if (p.x, p.y, p.rotation, p.mode.width, p.mode.height, &p.mirror)
             != (q.x, q.y, q.rotation, q.mode.width, q.mode.height, &q.mirror)
+            || p.mode.pixels != q.mode.pixels
             || p.mode.millihz != 0 && p.mode.millihz.abs_diff(q.mode.millihz) > 1
         {
             return Err(
@@ -263,6 +285,7 @@ mod tests {
                     width: 1920,
                     height: 1080,
                     millihz: 59940,
+                    pixels: None,
                 };
                 Display {
                     key: i.to_string(),
@@ -283,6 +306,35 @@ mod tests {
                 }
             })
             .collect()
+    }
+    #[test]
+    fn hidpi_and_standard_sizes_survive_filtering_and_readback() {
+        let mut screens = displays();
+        let standard = screens[0].caps.current;
+        let retina = Mode {
+            pixels: Some([3840, 2160]),
+            ..standard
+        };
+        screens[0].caps.modes.extend([
+            retina,
+            Mode {
+                millihz: 120000,
+                ..retina
+            },
+        ]);
+        let choices: BTreeSet<_> = supported(&screens[0], 0)
+            .into_iter()
+            .map(Mode::size)
+            .collect();
+        assert_eq!(choices.len(), 2);
+        assert_eq!(retina.rotated(0, 90).pixels, Some([2160, 3840]));
+        assert_ne!(standard.label(None), retina.label(None));
+        let mut request = current(&screens);
+        request.get_mut("0").unwrap().mode = retina;
+        assert!(validate(&request, &screens).is_ok());
+        assert!(verify_applied(&request, &screens).is_err());
+        screens[0].caps.modes.truncate(1);
+        assert!(validate(&request, &screens).is_err());
     }
     #[test]
     fn stale_ids_and_unrequested_refresh_changes_are_rejected() {
