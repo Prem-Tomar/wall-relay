@@ -191,6 +191,11 @@ impl App {
     }
 
     fn event(&mut self, event: i32) {
+        // A host display change must not replace the UI test's simulated monitors.
+        #[cfg(feature = "ui-test")]
+        if event == 5 && self.path.is_none() {
+            return;
+        }
         if event >= shortcuts::BASE {
             if let Err(e) = self.shortcut(event) {
                 self.notice = e;

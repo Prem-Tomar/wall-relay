@@ -1,3 +1,20 @@
+import { ComboBox } from "std-widgets.slint";
+
+// Displays and Arrange create their selectors on demand. A two-way binding
+// can copy a newly created ComboBox's default index back into the selection.
+// Let the app own the index and send only explicit selections back to it.
+export component DisplaySelector inherits ComboBox {
+    in property <int> index;
+    callback picked(int);
+    init => { root.current-index = root.index; }
+    changed index => { root.current-index = root.index; }
+    selected(value) => {
+        root.picked(root.current-index);
+        // A rejected mode change can leave the app's index unchanged.
+        root.current-index = root.index;
+    }
+}
+
 export global Look {
     in-out property <bool> dark;
     out property <color> ink: dark ? #f5f5f7 : #1b1d24;

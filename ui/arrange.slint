@@ -1,5 +1,4 @@
-import { ComboBox } from "std-widgets.slint";
-import { Look, Label, Hint, Head, Action } from "controls.slint";
+import { Look, Label, Hint, Head, Action, DisplaySelector } from "controls.slint";
 
 export struct Monitor {
     name: string, photo: image, cx: float, cy: float, w: float, h: float,
@@ -50,10 +49,10 @@ export component Arrangement inherits Rectangle {
     in property <float> span-w;
     in property <float> span-h;
     in property <[string]> names;
-    in-out property <int> selected;
+    in property <int> selected;
     in property <[string]> references;
-    in-out property <int> reference;
-    in-out property <int> alignment;
+    in property <int> reference;
+    in property <int> alignment;
     in property <[bool]> free-edges;
     in property <[bool]> free-nudges;
     in property <bool> connected;
@@ -137,22 +136,22 @@ export component Arrangement inherits Rectangle {
         Rectangle {y: 0px; height: 1px; background: Look.line;}
         property <length> selector: (self.width - 48px - 442px)/2;
         Hint {x: 24px; y: 13px; height: 20px; text: "Move display";}
-        ComboBox {
+        DisplaySelector {
             x: 24px; y: 36px; height: 34px; width: footer.selector;
-            model: root.names; current-index <=> root.selected;
-            selected(v) => {root.action("arrange-select",self.current-index);}
+            model: root.names; index: root.selected;
+            picked(i) => {root.action("arrange-select",i);}
         }
         Hint {x: 36px + footer.selector; y: 13px; height: 20px; text: "Relative to";}
-        ComboBox {
+        DisplaySelector {
             x: 36px + footer.selector; y: 36px; height: 34px; width: footer.selector;
-            model: root.references; current-index <=> root.reference;
-            selected(v) => {root.action("arrange-reference",self.current-index);}
+            model: root.references; index: root.reference;
+            picked(i) => {root.action("arrange-reference",i);}
         }
         Hint {x: parent.width - 442px; y: 13px; height: 20px; text: "Align";}
-        ComboBox {
+        DisplaySelector {
             x: parent.width - 442px; y: 36px; height: 34px; width: 128px;
-            model: ["Top / left","Centers","Bottom / right"]; current-index <=> root.alignment;
-            selected(v) => {root.action("arrange-align",self.current-index);}
+            model: ["Top / left","Centers","Bottom / right"]; index: root.alignment;
+            picked(i) => {root.action("arrange-align",i);}
         }
         Hint {x: parent.width - 300px; y: 13px; height: 20px; text: "Place on a free edge";}
         for side[i] in ["Left","Right","Above","Below"]: Action {

@@ -149,7 +149,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             step += 1;
-            if step == 25 {
+            if step == 26 {
                 println!(
                     "WALLRELAY_METRICS {}",
                     serde_json::json!({
@@ -167,7 +167,7 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
 }
 
 fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
-    if matches!(step, 0 | 5 | 22) {
+    if matches!(step, 0 | 5 | 23) {
         check_windowed(app.ui.as_ref().unwrap().window())?;
     }
     if !app.notice.is_empty() {
@@ -446,11 +446,26 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             }
             capture(app, "stacked")?;
             app.action("monitor", 1, vec![]);
-            app.action("arrange", 0, vec![]);
         }
         22 => {
+            // Open Arrange after the selected display has been drawn in Displays.
+            // Switching both in the same frame can mask a selector reset.
+            let ui = app.ui.as_ref().unwrap().clone_strong();
+            if ui.get_display_index() != 1 {
+                return Err("Displays lost the selected monitor".into());
+            }
+            Timer::single_shot(Duration::ZERO, move || click_arrange(ui.window()));
+        }
+        23 => {
             use slint::Model;
             let ui = app.ui.as_ref().unwrap();
+            if ui.get_display_index() != 1
+                || ui.get_reference_index() != 0
+                || ui.get_alignment_index() != 1
+                || !ui.get_monitors().row_data(1).is_some_and(|m| m.active)
+            {
+                return Err("Arrange selectors disagree with the highlighted display".into());
+            }
             if !ui.get_arranging()
                 || !ui.get_connected()
                 || ui.get_free_edges().iter().collect::<Vec<_>>() != [false, true, false, true]
@@ -462,7 +477,7 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             let ui = ui.clone_strong();
             Timer::single_shot(Duration::ZERO, move || drag_over_laptop(ui.window()));
         }
-        23 => {
+        24 => {
             let p = &app.editor.draft["DELL U2725QE"];
             if (p.x, p.y) != (3840, 0) || !app.ui.as_ref().unwrap().get_can_undo() {
                 return Err(
@@ -557,8 +572,22 @@ fn check_windowed(window: &slint::Window) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-// Exercise the Slint pointer bindings with a drop 890 desktop pixels inside
-// the laptop. This runs outside with_app because dispatch calls back into App.
+// Dispatch pointer events outside with_app because they call back into App.
+fn click_arrange(window: &slint::Window) {
+    use slint::{
+        LogicalPosition,
+        platform::{PointerEventButton, WindowEvent},
+    };
+    let size = window.size().to_logical(window.scale_factor());
+    let section = (size.height * 0.49).min(size.height - 338.);
+    let position = LogicalPosition::new(150., section + 153.);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+// Drop the external display 890 desktop pixels inside the laptop.
 fn drag_over_laptop(window: &slint::Window) {
     use slint::{
         LogicalPosition,
