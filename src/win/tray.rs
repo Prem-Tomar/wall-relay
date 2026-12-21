@@ -158,6 +158,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         },
         OPEN => wr_event(1),
         WM_DISPLAYCHANGE => wr_event(5),
+        WM_POWERBROADCAST if wp.0 == 4 => wr_event(11),
+        WM_POWERBROADCAST if wp.0 == 18 => wr_event(5),
         WM_SETTINGCHANGE | WM_THEMECHANGED => wr_event(7),
         _ if msg != 0 && TASKBAR_CREATED.with(|id| *id == msg) => {
             let _ = add_icon(hwnd);

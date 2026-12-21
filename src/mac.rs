@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 unsafe extern "C" {
     fn wr_free(ptr: *mut c_void);
     fn wr_displays() -> *mut c_char;
+    fn wr_change(layout: *const c_char, persist: bool) -> *mut c_char;
+    fn wr_identify(show: bool);
+    fn wr_escape() -> bool;
     fn wr_pick(folders: bool) -> *mut c_char;
     fn wr_dimensions(file: *const c_char, w: *mut u32, h: *mut u32) -> bool;
     fn wr_thumb(file: *const c_char, limit: u32, w: *mut u32, h: *mut u32) -> *mut u8;
@@ -110,4 +113,50 @@ pub fn dark() -> bool {
 }
 pub fn random(limit: usize) -> usize {
     unsafe { arc4random_uniform(limit as u32) as usize }
+}
+
+pub struct Transaction {
+    before: Option<CString>,
+    after: CString,
+}
+impl Transaction {
+    pub fn begin(draft: &crate::layout::Layout) -> Result<Self, String> {
+        let encode = |layout: &crate::layout::Layout| {
+            CString::new(serde_json::to_vec(layout).unwrap()).unwrap()
+        };
+        let before = Some(encode(&crate::layout::current(&displays()?)));
+        let after = encode(draft);
+        result(unsafe { wr_change(after.as_ptr(), false) })?;
+        Ok(Self { before, after })
+    }
+    pub fn keep(&mut self) -> Result<(), String> {
+        result(unsafe { wr_change(self.after.as_ptr(), true) })?;
+        self.before = None;
+        Ok(())
+    }
+    pub fn revert(&mut self) -> Result<(), String> {
+        if let Some(b) = &self.before {
+            result(unsafe { wr_change(b.as_ptr(), false) })?;
+        }
+        self.before = None;
+        Ok(())
+    }
+}
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        let _ = self.revert();
+    }
+}
+pub struct Labels;
+impl Drop for Labels {
+    fn drop(&mut self) {
+        unsafe { wr_identify(false) }
+    }
+}
+pub fn identify(_: &[Display]) -> Result<Labels, String> {
+    unsafe { wr_identify(true) }
+    Ok(Labels)
+}
+pub fn escape() -> bool {
+    unsafe { wr_escape() }
 }

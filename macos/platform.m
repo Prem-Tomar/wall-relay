@@ -26,6 +26,14 @@ static NSString *identifier(NSScreen *screen) {
     return key;
 }
 
+static NSDictionary *modeInfo(CGDisplayModeRef mode) {
+    return @{@"width":@(CGDisplayModeGetWidth(mode)), @"height":@(CGDisplayModeGetHeight(mode)),
+        @"millihz":@(llround(CGDisplayModeGetRefreshRate(mode)*1000))};
+}
+static NSArray *desktopModes(CGDirectDisplayID display) {
+    return CFBridgingRelease(CGDisplayCopyAllDisplayModes(display,NULL)) ?: @[];
+}
+
 char *wr_displays(void) {
     @autoreleasepool {
         NSMutableArray *items = [NSMutableArray array];
@@ -36,11 +44,19 @@ char *wr_displays(void) {
             CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
             size_t pw = mode ? CGDisplayModeGetPixelWidth(mode) : w*screen.backingScaleFactor;
             size_t ph = mode ? CGDisplayModeGetPixelHeight(mode) : h*screen.backingScaleFactor;
+            NSMutableArray *modes = [NSMutableArray array];
+            for (id item in desktopModes(display)) {
+                CGDisplayModeRef candidate = (__bridge CGDisplayModeRef)item;
+                if (CGDisplayModeIsUsableForDesktopGUI(candidate)) [modes addObject:modeInfo(candidate)];
+            }
+            NSDictionary *current = mode ? modeInfo(mode) : @{@"width":@(w),@"height":@(h),@"millihz":@0};
+            [modes addObject:current];
             if (mode) CGDisplayModeRelease(mode);
             if ((pw < ph) != (w < h)) { size_t tmp = pw; pw = ph; ph = tmp; }
             NSURL *wall = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen];
             [items addObject:@{@"key":identifier(screen), @"name":screen.localizedName,
-                @"x":@(NSMinX(frame)), @"y":@(-NSMaxY(frame)), @"w":@(w), @"h":@(h),
+                @"x":@(CGDisplayBounds(display).origin.x), @"y":@(CGDisplayBounds(display).origin.y), @"w":@(w), @"h":@(h),
+                @"caps":@{@"current":current,@"modes":modes,@"rotation":@((int)CGDisplayRotation(display)),@"scale":@(screen.backingScaleFactor*100)},
                 @"width":@(pw), @"height":@(ph), @"builtin":@((BOOL)CGDisplayIsBuiltin(display)),
                 @"desktop":wall.path ?: @""}];
         }
@@ -267,3 +283,63 @@ void wr_watch(const char *list) {
         }
     }
 }
+
+// Core Graphics transactions are applied to this session until the user confirms.
+char *wr_change(const char *layout, bool persist) {
+    @autoreleasepool {
+        NSDictionary *draft = [NSJSONSerialization JSONObjectWithData:[@(layout) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        NSArray *screens = NSScreen.screens;
+        if (draft.count != screens.count) return copyText(@"Display set changed.");
+        CGDisplayConfigRef config = NULL;
+        if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return copyText(@"Cannot start display configuration.");
+        for (NSScreen *screen in screens) {
+            CGDirectDisplayID display = displayID(screen);
+            NSDictionary *p = draft[identifier(screen)];
+            if (!p || [p[@"rotation"] intValue] != (int)CGDisplayRotation(display) || p[@"mirror"] != NSNull.null) {
+                CGCancelDisplayConfiguration(config);
+                return copyText(@"Change mirroring or rotation in macOS Display Settings.");
+            }
+            CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
+            BOOL matched = current && [modeInfo(current) isEqual:p[@"mode"]];
+            if (current) CGDisplayModeRelease(current);
+            if (!matched) {
+                for (id item in desktopModes(display)) {
+                    CGDisplayModeRef candidate = (__bridge CGDisplayModeRef)item;
+                    if (CGDisplayModeIsUsableForDesktopGUI(candidate) && [modeInfo(candidate) isEqual:p[@"mode"]]) {
+                        matched = CGConfigureDisplayWithDisplayMode(config,display,candidate,NULL)==kCGErrorSuccess;
+                        break;
+                    }
+                }
+            }
+            if (!matched || CGConfigureDisplayOrigin(config,display,[p[@"x"] intValue],[p[@"y"] intValue]) != kCGErrorSuccess) {
+                CGCancelDisplayConfiguration(config);
+                return copyText(@"Unsupported mode or position.");
+            }
+        }
+        CGError err = CGCompleteDisplayConfiguration(config,persist ? kCGConfigurePermanently : kCGConfigureForSession);
+        return err==kCGErrorSuccess ? NULL : copyText(@"macOS rejected this display configuration.");
+    }
+}
+
+static NSMutableArray<NSPanel *> *numbers;
+void wr_identify(bool show) {
+    for (NSPanel *panel in numbers) [panel orderOut:nil];
+    numbers = nil;
+    if (!show) return;
+    numbers = [NSMutableArray array];
+    for (NSScreen *screen in NSScreen.screens) {
+        NSRect f = screen.frame;
+        NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(NSMinX(f)+36,NSMaxY(f)-160,150,112)
+            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+        panel.level = NSFloatingWindowLevel;
+        panel.ignoresMouseEvents = YES;
+        NSTextField *label = [NSTextField labelWithString:@(numbers.count+1).stringValue];
+        label.alignment = NSTextAlignmentCenter;
+        label.font = [NSFont boldSystemFontOfSize:82];
+        label.frame = panel.contentView.bounds;
+        [panel.contentView addSubview:label];
+        [numbers addObject:panel];
+        [panel orderFrontRegardless];
+    }
+}
+bool wr_escape(void) { return CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,53); }

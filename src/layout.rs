@@ -1,0 +1,282 @@
+//! All edits are made to a draft. Only a validated draft reaches a platform backend.
+use crate::library::{Display, Profile};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub millihz: u32,
+}
+impl Mode {
+    pub fn rotated(mut self, from: u32, to: u32) -> Self {
+        if (from / 90) % 2 != (to / 90) % 2 {
+            std::mem::swap(&mut self.width, &mut self.height);
+        }
+        self
+    }
+    pub fn rate(self) -> String {
+        if self.millihz == 0 {
+            return "Default".into();
+        }
+        format!("{} Hz", self.millihz as f64 / 1000.)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Capabilities {
+    pub current: Mode,
+    pub modes: Vec<Mode>,
+    pub rotation: u32,
+    pub mirror: Option<String>,
+    pub color: String,
+    pub scale: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub mode: Mode,
+    pub rotation: u32,
+    pub mirror: Option<String>,
+}
+pub type Layout = BTreeMap<String, Placement>;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Setup {
+    pub layout: Layout,
+    pub wallpapers: BTreeMap<String, Profile>,
+}
+
+pub fn current(screens: &[Display]) -> Layout {
+    screens
+        .iter()
+        .map(|s| {
+            let mode = if s.caps.current.width > 0 {
+                s.caps.current
+            } else {
+                Mode {
+                    width: s.width,
+                    height: s.height,
+                    millihz: 0,
+                }
+            };
+            (
+                s.key.clone(),
+                Placement {
+                    x: s.x as i32,
+                    y: s.y as i32,
+                    mode,
+                    rotation: s.caps.rotation,
+                    mirror: s.caps.mirror.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+pub fn supported(screen: &Display, rotation: u32) -> BTreeSet<Mode> {
+    screen
+        .caps
+        .modes
+        .iter()
+        .map(|m| m.rotated(screen.caps.rotation, rotation))
+        .collect()
+}
+
+pub fn validate(layout: &Layout, screens: &[Display]) -> Result<(), String> {
+    if layout.is_empty()
+        || layout.len() != screens.len()
+        || screens.iter().any(|s| !layout.contains_key(&s.key))
+    {
+        return Err("The connected displays have changed. Review the layout again.".into());
+    }
+    for s in screens {
+        let p = &layout[&s.key];
+        if !matches!(p.rotation, 0 | 90 | 180 | 270)
+            || p.x.unsigned_abs() > 100_000
+            || p.y.unsigned_abs() > 100_000
+            || p.mode.width == 0
+            || p.mode.height == 0
+            || p.mode.width > 65535
+            || p.mode.height > 65535
+            || !supported(s, p.rotation).contains(&p.mode)
+        {
+            return Err(format!("Unsupported mode or position on {}.", s.name));
+        }
+        if let Some(source) = &p.mirror {
+            let valid = layout.get(source).is_some_and(|q| {
+                q.mirror.is_none()
+                    && p.x == q.x
+                    && p.y == q.y
+                    && p.mode.width == q.mode.width
+                    && p.mode.height == q.mode.height
+            });
+            if !valid {
+                return Err("Mirrored screens must share a source and desktop size.".into());
+            }
+        }
+    }
+    let independent: Vec<_> = layout.values().filter(|p| p.mirror.is_none()).collect();
+    let main = independent
+        .iter()
+        .position(|p| p.x == 0 && p.y == 0)
+        .ok_or("Select a main display.")?;
+    let mut connected = BTreeSet::from([main]);
+    let mut edges = vec![];
+    for (i, a) in independent.iter().enumerate() {
+        for (j, b) in independent.iter().enumerate().skip(i + 1) {
+            let dx = (a.x + a.mode.width as i32).min(b.x + b.mode.width as i32) - a.x.max(b.x);
+            let dy = (a.y + a.mode.height as i32).min(b.y + b.mode.height as i32) - a.y.max(b.y);
+            if dx > 0 && dy > 0 {
+                return Err("Displays overlap. Align their edges or use mirroring.".into());
+            }
+            if dx == 0 && dy > 0 || dy == 0 && dx > 0 {
+                edges.push((i, j));
+            }
+        }
+    }
+    for _ in 0..independent.len() {
+        for &(a, b) in &edges {
+            if connected.contains(&a) || connected.contains(&b) {
+                connected.extend([a, b]);
+            }
+        }
+    }
+    if connected.len() != independent.len() {
+        return Err("Each screen needs a shared edge with the desktop.".into());
+    }
+    Ok(())
+}
+
+pub fn make_main(layout: &mut Layout, key: &str) {
+    let (x, y) = (layout[key].x, layout[key].y);
+    for p in layout.values_mut() {
+        p.x = p.x.saturating_sub(x);
+        p.y = p.y.saturating_sub(y);
+    }
+}
+
+pub fn move_to(layout: &mut Layout, key: &str, x: i32, y: i32, snap: i32) {
+    let p = &layout[key];
+    if p.mirror.is_some() {
+        return;
+    }
+    let main = p.x == 0 && p.y == 0;
+    let (w, h) = (p.mode.width as i32, p.mode.height as i32);
+    let (mut x, mut y) = (x.clamp(-100000, 100000), y.clamp(-100000, 100000));
+    let (mut sx, mut sy) = (snap, snap);
+    for (k, other) in layout.iter() {
+        if k == key || other.mirror.is_some() {
+            continue;
+        }
+        let (ow, oh) = (other.mode.width as i32, other.mode.height as i32);
+        for v in [
+            other.x - w,
+            other.x + ow,
+            other.x,
+            other.x + ow - w,
+            other.x + (ow - w) / 2,
+        ] {
+            if (v - x).abs() < sx {
+                sx = (v - x).abs();
+                x = v;
+            }
+        }
+        for v in [
+            other.y - h,
+            other.y + oh,
+            other.y,
+            other.y + oh - h,
+            other.y + (oh - h) / 2,
+        ] {
+            if (v - y).abs() < sy {
+                sy = (v - y).abs();
+                y = v;
+            }
+        }
+    }
+    let p = layout.get_mut(key).unwrap();
+    p.x = x;
+    p.y = y;
+    if main {
+        make_main(layout, key);
+    }
+    sync_mirrors(layout);
+}
+
+pub fn sync_mirrors(layout: &mut Layout) {
+    let copy = layout.clone();
+    for p in layout.values_mut() {
+        if let Some(source) = p.mirror.as_ref().and_then(|k| copy.get(k)) {
+            p.x = source.x;
+            p.y = source.y;
+            p.mode.width = source.mode.width;
+            p.mode.height = source.mode.height;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn displays() -> Vec<Display> {
+        (0..3)
+            .map(|i| {
+                let mode = Mode {
+                    width: 1920,
+                    height: 1080,
+                    millihz: 59940,
+                };
+                Display {
+                    key: i.to_string(),
+                    name: i.to_string(),
+                    x: (i * 1920) as f32,
+                    y: 0.,
+                    w: 1920.,
+                    h: 1080.,
+                    width: 1920,
+                    height: 1080,
+                    builtin: false,
+                    desktop: Default::default(),
+                    caps: Capabilities {
+                        current: mode,
+                        modes: vec![mode],
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect()
+    }
+    #[test]
+    fn primary_shift_snap_rotation_and_detach() {
+        let screens = displays();
+        let mut draft = current(&screens);
+        make_main(&mut draft, "1");
+        assert_eq!(draft["0"].x, -1920);
+        assert!(validate(&draft, &screens).is_ok());
+        move_to(&mut draft, "2", 1930, 7, 20);
+        assert_eq!(draft["2"].x, 1920);
+        let p = draft.get_mut("2").unwrap();
+        p.rotation = 90;
+        p.mode = p.mode.rotated(0, 90);
+        assert!(validate(&draft, &screens).is_ok());
+        assert!(validate(&draft, &screens[..2]).is_err());
+        draft.get_mut("2").unwrap().mode.millihz = 240000;
+        assert!(validate(&draft, &screens).is_err());
+    }
+    #[test]
+    fn rejects_overlaps_and_gaps_but_accepts_a_mirror_pair() {
+        let screens = displays();
+        let mut draft = current(&screens);
+        move_to(&mut draft, "2", 4200, 0, 0);
+        assert!(validate(&draft, &screens).is_err());
+        move_to(&mut draft, "2", 1920, 0, 0);
+        assert!(validate(&draft, &screens).is_err());
+        draft.get_mut("2").unwrap().mirror = Some("1".into());
+        assert!(validate(&draft, &screens).is_ok());
+    }
+}

@@ -4,6 +4,7 @@
 )]
 
 mod app;
+mod layout;
 mod library;
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 #[cfg_attr(windows, path = "win/mod.rs")]

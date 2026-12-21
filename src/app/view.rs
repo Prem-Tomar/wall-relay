@@ -75,7 +75,7 @@ impl Previews {
     }
 }
 
-fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
+pub(super) fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
@@ -112,6 +112,26 @@ impl App {
             ui.set_total(0);
             return;
         };
+        self.render_workspace(ui, screen);
+        let mut map = self.screens.clone();
+        if ui.get_workspace() > 0 {
+            for s in &mut map {
+                if let Some(p) = self.editor.draft.get(&s.key) {
+                    s.x = p.x as f32;
+                    s.y = p.y as f32;
+                    s.w = p.mode.width as f32;
+                    s.h = p.mode.height as f32;
+                    if p.mirror.is_some() {
+                        s.x += 80.;
+                        s.y += 80.;
+                    }
+                    if p.x == 0 && p.y == 0 && p.mirror.is_none() {
+                        s.name.push_str(" · Main");
+                    }
+                }
+            }
+        }
+        let screens = &map;
         let left = screens.iter().map(|s| s.x).fold(f32::INFINITY, f32::min);
         let right = screens
             .iter()

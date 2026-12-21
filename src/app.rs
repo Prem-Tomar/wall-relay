@@ -1,6 +1,7 @@
 #[cfg(feature = "ui-test")]
 mod desktop_test;
 mod view;
+mod workspace;
 #[cfg(feature = "ui-test")]
 pub use desktop_test::verify;
 
@@ -55,6 +56,7 @@ impl Generation {
 
 #[derive(Default)]
 struct App {
+    editor: workspace::Editor,
     config: Config,
     path: Option<PathBuf>,
     screens: Vec<Display>,
@@ -105,6 +107,7 @@ impl App {
     fn open(&mut self) -> Result<(), slint::PlatformError> {
         if self.ui.is_none() {
             let ui = WallRelay::new()?;
+            ui.on_drag(|i, x, y| with_app(|app| app.drag(i, x, y)));
             ui.on_action(|name, index| {
                 let paths = match name.as_str() {
                     "add" => platform::pick(true),
@@ -132,6 +135,28 @@ impl App {
     }
 
     fn event(&mut self, event: i32) {
+        if self.editor.pending.is_some() {
+            match event {
+                4 | 8 | 9 | 11 => {
+                    self.finish_preview(false);
+                }
+                5 => {
+                    if self.path.is_some()
+                        && platform::displays().is_ok_and(|d| {
+                            d.iter().map(|s| s.key.clone()).collect::<BTreeSet<_>>()
+                                != self.connected_keys()
+                        })
+                    {
+                        self.finish_preview(false);
+                    } else {
+                        self.check_preview();
+                    }
+                    return;
+                }
+                2 | 3 | 6 => return,
+                _ => {}
+            }
+        }
         match event {
             1 | 10 => {
                 if let Err(e) = self.open() {
@@ -184,6 +209,7 @@ impl App {
     }
 
     fn enumerate(&mut self) {
+        let before = self.connected_keys();
         match platform::displays() {
             Ok(screens) => self.screens = screens,
             Err(e) => {
@@ -193,9 +219,11 @@ impl App {
             }
         }
         self.connect();
+        self.reconnected(before);
     }
 
     fn connect(&mut self) {
+        self.editor.draft = crate::layout::current(&self.screens);
         if !self.screens.iter().any(|d| d.key == self.selected) {
             self.selected = self
                 .screens
@@ -318,7 +346,9 @@ impl App {
             player.schedule(&self.config.displays[key], now);
         }
         self.clock.stop();
-        if let Some(due) = self.players.values().filter_map(|p| p.due).min() {
+        if self.editor.pending.is_none()
+            && let Some(due) = self.players.values().filter_map(|p| p.due).min()
+        {
             self.clock.start(
                 TimerMode::SingleShot,
                 due.saturating_duration_since(now),
@@ -354,6 +384,10 @@ impl App {
     fn action(&mut self, name: &str, index: i32, paths: Vec<PathBuf>) {
         let key = self.selected.clone();
         self.notice.clear();
+        if self.workspace_action(name, index) {
+            self.update();
+            return;
+        }
         let mut rescan = false;
         match name {
             "dismiss" => {}

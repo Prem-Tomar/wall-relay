@@ -8,7 +8,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Display {
     pub key: String,
     pub name: String,
@@ -20,6 +20,8 @@ pub struct Display {
     pub height: u32,
     pub builtin: bool,
     pub desktop: PathBuf,
+    #[serde(default)]
+    pub caps: crate::layout::Capabilities,
 }
 impl Display {
     pub fn accepts(&self, w: u32, h: u32) -> bool {
@@ -85,6 +87,8 @@ impl Profile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub setups: BTreeMap<String, crate::layout::Setup>,
+    pub reconnect: Vec<String>,
     pub displays: BTreeMap<String, Profile>,
     pub quit_on_close: bool,
     pub minimize_to_tray: bool,
@@ -252,6 +256,7 @@ mod tests {
             w: 1920.,
             h: 1200.,
             desktop: PathBuf::new(),
+            caps: Default::default(),
         }
     }
     #[test]

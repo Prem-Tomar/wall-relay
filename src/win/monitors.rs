@@ -1,54 +1,320 @@
-//! Match hardware names and internal panels to the shell's wallpaper device IDs.
-use std::collections::HashMap;
-use windows::{Win32::Devices::Display::*, core::Result};
+//! Use the active display paths as a reversible transaction. Enumeration never applies changes.
+use crate::layout::{Capabilities, Layout, Mode};
+use std::collections::{BTreeSet, HashMap};
+use windows::{
+    Win32::{
+        Devices::Display::*, Foundation::*, Graphics::Gdi::*, UI::Shell::GetScaleFactorForMonitor,
+    },
+    core::{PCWSTR, Result},
+};
 
 fn text(buf: &[u16]) -> String {
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..len])
+    String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
 }
-
-pub(super) fn names() -> Result<HashMap<String, (String, bool)>> {
-    let mut names = HashMap::new();
-    let (mut count, mut mode_count) = (0, 0);
-    unsafe {
-        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut count, &mut mode_count).ok()?;
-        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); count as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-        QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        )
-        .ok()?;
-        for path in &paths[..count as usize] {
-            let target = path.targetInfo;
-            let mut info = DISPLAYCONFIG_TARGET_DEVICE_NAME {
-                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
-                    size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
-                    adapterId: target.adapterId,
-                    id: target.id,
-                },
-                ..Default::default()
-            };
-            if DisplayConfigGetDeviceInfo(&mut info.header) != 0 {
-                continue;
+type Names = HashMap<String, (String, bool, Capabilities)>;
+#[derive(Clone)]
+struct Snapshot {
+    paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+    devices: Vec<DISPLAYCONFIG_TARGET_DEVICE_NAME>,
+}
+impl Snapshot {
+    fn read() -> Result<Self> {
+        unsafe {
+            let (mut count, mut mode_count) = (0, 0);
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut count, &mut mode_count).ok()?;
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); count as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                None,
+            )
+            .ok()?;
+            paths.truncate(count as usize);
+            modes.truncate(mode_count as usize);
+            let mut devices = Vec::new();
+            for path in &paths {
+                let target = path.targetInfo;
+                let mut info = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                        size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                        adapterId: target.adapterId,
+                        id: target.id,
+                    },
+                    ..Default::default()
+                };
+                WIN32_ERROR(DisplayConfigGetDeviceInfo(&mut info.header) as u32).ok()?;
+                devices.push(info);
             }
-            let internal = matches!(
-                target.outputTechnology,
-                DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
-                    | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
-                    | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
-                    | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
-            );
-            names.insert(
-                text(&info.monitorDevicePath).to_ascii_lowercase(),
-                (text(&info.monitorFriendlyDeviceName), internal),
-            );
+            Ok(Self {
+                paths,
+                modes,
+                devices,
+            })
         }
     }
+
+    fn ids(&self) -> Vec<String> {
+        self.devices
+            .iter()
+            .map(|d| text(&d.monitorDevicePath).to_ascii_lowercase())
+            .collect()
+    }
+
+    fn send(&self, flags: SET_DISPLAY_CONFIG_FLAGS) -> std::result::Result<(), String> {
+        let status = unsafe {
+            SetDisplayConfig(
+                Some(&self.paths),
+                Some(&self.modes),
+                SDC_USE_SUPPLIED_DISPLAY_CONFIG | flags,
+            )
+        };
+        if status != 0 {
+            return Err(format!(
+                "Windows rejected this layout: {}",
+                std::io::Error::from_raw_os_error(status)
+            ));
+        }
+        Ok(())
+    }
+
+    fn proposed(&self, draft: &Layout) -> std::result::Result<Self, String> {
+        let ids = self.ids();
+        let mut next = self.clone();
+        if ids.len() != draft.len() {
+            return Err("Display count changed.".into());
+        }
+        let mut sources = HashMap::new();
+        for (index, path) in self.paths.iter().enumerate() {
+            let (key, p) = draft
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&ids[index]))
+                .ok_or("Display disconnected.")?;
+            let src = path.sourceInfo;
+            let idx = unsafe { src.Anonymous.modeInfoIdx } as usize;
+            let mode = next.modes.get_mut(idx).ok_or("Missing display source.")?;
+            if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                return Err("Unsupported source mode.".into());
+            }
+            if p.mirror.is_none() {
+                if sources
+                    .values()
+                    .any(|s: &DISPLAYCONFIG_PATH_SOURCE_INFO| unsafe {
+                        s.Anonymous.modeInfoIdx == src.Anonymous.modeInfoIdx
+                    })
+                {
+                    return Err(
+                        "Extend the mirrored group first in Windows Display Settings.".into(),
+                    );
+                }
+                sources.insert(key, src);
+                let source = unsafe { &mut mode.Anonymous.sourceMode };
+                source.width = p.mode.width;
+                source.height = p.mode.height;
+                source.position.x = p.x;
+                source.position.y = p.y;
+            }
+        }
+        for (index, path) in next.paths.iter_mut().enumerate() {
+            let (key, p) = draft
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&ids[index]))
+                .ok_or("Unknown display.")?;
+            path.sourceInfo = *sources
+                .get(p.mirror.as_ref().unwrap_or(key))
+                .ok_or("Missing mirror source.")?;
+            let t = &mut path.targetInfo;
+            t.rotation = DISPLAYCONFIG_ROTATION(1 + (p.rotation / 90) as i32);
+            t.Anonymous.modeInfoIdx = u32::MAX;
+            t.refreshRate = DISPLAYCONFIG_RATIONAL {
+                Numerator: p.mode.millihz,
+                Denominator: if p.mode.millihz == 0 { 0 } else { 1000 },
+            };
+            t.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+        }
+        Ok(next)
+    }
+}
+
+pub(super) fn details() -> Result<Names> {
+    let shot = Snapshot::read()?;
+    let ids = shot.ids();
+    let mut sources = HashMap::new();
+    let mut names = HashMap::new();
+    for (idx, path) in shot.paths.iter().enumerate() {
+        let src = path.sourceInfo;
+        let target = path.targetInfo;
+        let info = &shot.devices[idx];
+        let key = ids[idx].clone();
+        let mode_index = unsafe { src.Anonymous.modeInfoIdx };
+        let Some(mode) = shot.modes.get(mode_index as usize) else {
+            continue;
+        };
+        if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+            continue;
+        }
+        let source = unsafe { mode.Anonymous.sourceMode };
+        let rate = target.refreshRate;
+        let current = Mode {
+            width: source.width,
+            height: source.height,
+            millihz: (u64::from(rate.Numerator) * 1000)
+                .checked_div(u64::from(rate.Denominator))
+                .unwrap_or(0) as u32,
+        };
+        let mut modes = BTreeSet::from([current]);
+        let mut device = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: src.adapterId,
+                id: src.id,
+            },
+            ..Default::default()
+        };
+        let mut color = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                size: size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
+                adapterId: target.adapterId,
+                id: target.id,
+            },
+            ..Default::default()
+        };
+        let (color, scale) = unsafe {
+            if DisplayConfigGetDeviceInfo(&mut device.header) == 0 {
+                for n in 0..4096 {
+                    let mut dm = DEVMODEW {
+                        dmSize: size_of::<DEVMODEW>() as u16,
+                        ..Default::default()
+                    };
+                    if !EnumDisplaySettingsExW(
+                        PCWSTR(device.viewGdiDeviceName.as_ptr()),
+                        ENUM_DISPLAY_SETTINGS_MODE(n),
+                        &mut dm,
+                        Default::default(),
+                    )
+                    .as_bool()
+                    {
+                        break;
+                    }
+                    if dm.dmBitsPerPel == 32 && dm.dmDisplayFrequency > 1 {
+                        modes.insert(Mode {
+                            width: dm.dmPelsWidth,
+                            height: dm.dmPelsHeight,
+                            millihz: dm.dmDisplayFrequency.saturating_mul(1000),
+                        });
+                    }
+                }
+            }
+            let color = if DisplayConfigGetDeviceInfo(&mut color.header) == 0 {
+                match color.Anonymous.value & 3 {
+                    3 => "Advanced color on",
+                    1 => "Advanced color off",
+                    _ => "SDR",
+                }
+            } else {
+                "Color status unknown"
+            };
+            let monitor = MonitorFromPoint(
+                POINT {
+                    x: source.position.x,
+                    y: source.position.y,
+                },
+                MONITOR_DEFAULTTONULL,
+            );
+            (
+                color.to_string(),
+                GetScaleFactorForMonitor(monitor).ok().map(|v| v.0 as u32),
+            )
+        };
+        let builtin = matches!(
+            target.outputTechnology,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+        );
+        let mirror = sources.get(&mode_index).cloned();
+        sources.entry(mode_index).or_insert(key.clone());
+        names.insert(
+            key,
+            (
+                text(&info.monitorFriendlyDeviceName),
+                builtin,
+                Capabilities {
+                    current,
+                    modes: modes.into_iter().collect(),
+                    rotation: (target.rotation.0 - 1).max(0) as u32 * 90,
+                    mirror,
+                    color,
+                    scale,
+                },
+            ),
+        );
+    }
     Ok(names)
+}
+
+pub struct Transaction {
+    original: Snapshot,
+    active: bool,
+}
+impl Transaction {
+    pub fn begin(draft: &Layout) -> std::result::Result<Self, String> {
+        let original = Snapshot::read().map_err(|e| e.to_string())?;
+        let proposed = original.proposed(draft)?;
+        proposed.send(SDC_VALIDATE | SDC_ALLOW_CHANGES)?;
+        let guard = Self {
+            original,
+            active: true,
+        };
+        proposed.send(SDC_APPLY | SDC_ALLOW_CHANGES)?;
+        Ok(guard)
+    }
+    pub fn keep(&mut self) -> std::result::Result<(), String> {
+        let live = Snapshot::read().map_err(|e| e.to_string())?;
+        if !self.same_devices(&live) {
+            return Err("Connected screens changed.".into());
+        }
+        live.send(SDC_APPLY | SDC_SAVE_TO_DATABASE)?;
+        self.active = false;
+        Ok(())
+    }
+    fn same_devices(&self, live: &Snapshot) -> bool {
+        let mut a = live.ids();
+        let mut b = self.original.ids();
+        a.sort();
+        b.sort();
+        a == b
+    }
+    pub fn revert(&mut self) -> std::result::Result<(), String> {
+        if !self.active {
+            return Ok(());
+        }
+        if Snapshot::read().is_ok_and(|live| self.same_devices(&live))
+            && self.original.send(SDC_APPLY).is_ok()
+        {
+            self.active = false;
+            return Ok(());
+        }
+        let code = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
+        if code != 0 {
+            return Err(
+                "Windows could not restore the saved layout. Check Display Settings.".into(),
+            );
+        }
+        self.active = false;
+        Ok(())
+    }
+}
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        let _ = self.revert();
+    }
 }

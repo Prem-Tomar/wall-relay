@@ -1,6 +1,7 @@
 //! Windows shell integration. COM interfaces stay on their creating thread.
 mod imaging;
 mod monitors;
+pub use monitors::Transaction;
 mod tray;
 pub use imaging::{dimensions, thumb};
 pub use tray::{install, menu, reopen};
@@ -64,7 +65,7 @@ pub fn displays() -> std::result::Result<Vec<Display>, String> {
 
 fn enumerate() -> Result<Vec<Display>> {
     let desktop = desktop()?;
-    let mut names = monitors::names().unwrap_or_default();
+    let mut names = monitors::details().unwrap_or_default();
     let mut screens = Vec::new();
     unsafe {
         for i in 0..desktop.GetMonitorDevicePathCount()? {
@@ -83,7 +84,8 @@ fn enumerate() -> Result<Vec<Display>> {
                 .GetWallpaper(&id)
                 .map(|p| take_string(p))
                 .unwrap_or_default();
-            let (mut name, builtin) = names.remove(&key.to_ascii_lowercase()).unwrap_or_default();
+            let (mut name, builtin, caps) =
+                names.remove(&key.to_ascii_lowercase()).unwrap_or_default();
             if name.is_empty() {
                 name = if builtin {
                     "Built-in display".into()
@@ -101,8 +103,15 @@ fn enumerate() -> Result<Vec<Display>> {
                 width: w as u32,
                 height: h as u32,
                 builtin,
+                caps,
                 desktop: wallpaper.into(),
             });
+        }
+    }
+    let keys: Vec<_> = screens.iter().map(|d| d.key.clone()).collect();
+    for d in &mut screens {
+        if let Some(id) = &d.caps.mirror {
+            d.caps.mirror = keys.iter().find(|k| k.eq_ignore_ascii_case(id)).cloned();
         }
     }
     Ok(screens)
@@ -281,4 +290,74 @@ pub fn show_error(message: &str) {
             MB_OK | MB_ICONERROR,
         );
     }
+}
+
+pub struct Labels {
+    windows: Vec<HWND>,
+    font: windows::Win32::Graphics::Gdi::HFONT,
+}
+impl Drop for Labels {
+    fn drop(&mut self) {
+        unsafe {
+            for hwnd in self.windows.drain(..) {
+                let _ = DestroyWindow(hwnd);
+            }
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(self.font.into());
+        }
+    }
+}
+
+pub fn identify(screens: &[Display]) -> Result<Labels> {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let font = CreateFontW(
+            -104,
+            0,
+            0,
+            0,
+            700,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        );
+        let mut labels = Labels {
+            windows: vec![],
+            font,
+        };
+        for (i, d) in screens.iter().enumerate() {
+            // STATIC control styles SS_CENTER and SS_CENTERIMAGE.
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                &HSTRING::from((i + 1).to_string()),
+                WS_POPUP | WS_BORDER | WINDOW_STYLE(0x201),
+                d.x as i32 + 40,
+                d.y as i32 + 40,
+                180,
+                144,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            labels.windows.push(hwnd);
+            SendMessageW(
+                hwnd,
+                WM_SETFONT,
+                Some(WPARAM(font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        Ok(labels)
+    }
+}
+pub fn escape() -> bool {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(27) < 0 }
 }

@@ -1,0 +1,551 @@
+use super::{App, Display, Duration, Instant, Timer, TimerMode, view::model, with_app};
+use crate::{
+    WallRelay,
+    layout::{self, Layout, Setup},
+    platform,
+};
+use slint::SharedString;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(super) struct Editor {
+    pub draft: Layout,
+    pub pending: Option<Preview>,
+    timer: Timer,
+    identify_timer: Timer,
+    labels: Option<platform::Labels>,
+    pub chosen: String,
+    delete: String,
+}
+pub(super) struct Preview {
+    deadline: Instant,
+    transaction: Option<platform::Transaction>,
+    profile: Option<Setup>,
+}
+
+fn strings(values: impl IntoIterator<Item = String>) -> slint::ModelRc<SharedString> {
+    model(values.into_iter().map(Into::into).collect())
+}
+
+impl App {
+    pub(super) fn identify(&mut self) -> Result<(), String> {
+        if self.path.is_none() {
+            return Ok(());
+        }
+        self.editor.labels = Some(platform::identify(&self.screens).map_err(|e| e.to_string())?);
+        let start = Instant::now();
+        self.editor.identify_timer.start(
+            TimerMode::Repeated,
+            Duration::from_millis(60),
+            move || {
+                if start.elapsed() > Duration::from_secs(4) || platform::escape() {
+                    with_app(|app| {
+                        app.editor.labels = None;
+                        app.editor.identify_timer.stop();
+                    });
+                }
+            },
+        );
+        Ok(())
+    }
+    pub(super) fn connected_keys(&self) -> BTreeSet<String> {
+        self.screens.iter().map(|d| d.key.clone()).collect()
+    }
+
+    pub(super) fn reconnected(&mut self, previous: BTreeSet<String>) {
+        let now = self.connected_keys();
+        if previous.is_empty() || now == previous || self.editor.pending.is_some() {
+            return;
+        }
+        if let Some(name) = self
+            .config
+            .reconnect
+            .iter()
+            .find(|n| {
+                self.config
+                    .setups
+                    .get(*n)
+                    .is_some_and(|s| s.layout.keys().cloned().collect::<BTreeSet<_>>() == now)
+            })
+            .cloned()
+            && let Err(e) = self
+                .load_setup(&name)
+                .and_then(|_| self.begin_preview(Some(name)))
+        {
+            self.notice = e;
+        }
+    }
+
+    fn modes(&self) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let Some(s) = self.screens.iter().find(|s| s.key == self.selected) else {
+            return Default::default();
+        };
+        let Some(p) = self.editor.draft.get(&self.selected) else {
+            return Default::default();
+        };
+        let modes = layout::supported(s, p.rotation);
+        let sizes: BTreeSet<_> = modes.iter().map(|m| (m.width, m.height)).collect();
+        let rates = modes
+            .iter()
+            .filter(|m| (m.width, m.height) == (p.mode.width, p.mode.height))
+            .map(|m| m.millihz)
+            .collect();
+        (sizes.into_iter().rev().collect(), rates)
+    }
+
+    pub(super) fn render_workspace(&self, ui: &WallRelay, screen: &Display) {
+        let Some(p) = self.editor.draft.get(&screen.key) else {
+            return;
+        };
+        let (sizes, rates) = self.modes();
+        ui.set_sizes(strings(sizes.iter().map(|(w, h)| format!("{w} × {h}"))));
+        ui.set_size_index(
+            sizes
+                .iter()
+                .position(|&s| s == (p.mode.width, p.mode.height))
+                .map_or(-1, |i| i as i32),
+        );
+        ui.set_rates(strings(rates.iter().map(|&r| {
+            layout::Mode {
+                millihz: r,
+                ..p.mode
+            }
+            .rate()
+        })));
+        ui.set_rate_index(
+            rates
+                .iter()
+                .position(|&r| r == p.mode.millihz)
+                .map_or(-1, |i| i as i32),
+        );
+        ui.set_turn_index((p.rotation / 90) as i32);
+        ui.set_primary(p.x == 0 && p.y == 0 && p.mirror.is_none());
+        ui.set_coordinates(format!("X  {}     Y  {}    ·    {}°", p.x, p.y, p.rotation).into());
+        let scale = screen
+            .caps
+            .scale
+            .map(|n| format!("{n}%"))
+            .unwrap_or_else(|| "Default scale".into());
+        let details = [p.mode.rate(), scale, screen.caps.color.clone()];
+        ui.set_mode_info(
+            details
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
+                .into(),
+        );
+        let mut names = vec!["Extend desktop".to_string()];
+        let mut selected = 0;
+        for (i, s) in self.screens.iter().enumerate() {
+            if s.key != self.selected {
+                if p.mirror.as_ref() == Some(&s.key) {
+                    selected = names.len() as i32;
+                }
+                names.push(format!("Mirror {} · {}", i + 1, s.name));
+            }
+        }
+        ui.set_mirror_names(strings(names));
+        ui.set_mirror_index(selected);
+        let live = layout::current(&self.screens);
+        ui.set_changed_layout(self.editor.draft != live);
+        let mut setups = vec!["Select a saved profile".to_string()];
+        setups.extend(self.config.setups.keys().cloned());
+        ui.set_setup_index(
+            setups
+                .iter()
+                .position(|k| k == &self.editor.chosen)
+                .unwrap_or(0) as i32,
+        );
+        ui.set_setups(strings(setups));
+        ui.set_restore_setup(self.config.reconnect.contains(&self.editor.chosen));
+        let plan = if let Some(s) = self.config.setups.get(&self.editor.chosen) {
+            let missing = s.layout.keys().filter(|k| !live.contains_key(*k)).count();
+            let modified = s
+                .layout
+                .iter()
+                .filter(|(k, v)| live.get(*k) != Some(*v))
+                .count();
+            format!(
+                "{} screens · {} display changes · {} missing\nWallpaper and slideshow settings will follow this profile.",
+                s.layout.len(),
+                modified,
+                missing
+            )
+        } else {
+            "Enter a name to save your current displays and wallpapers. Select a saved profile to preview its layout before applying.".into()
+        };
+        ui.set_plan(plan.into());
+        ui.set_countdown(self.editor.pending.as_ref().map_or(0, |p| {
+            p.deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs()
+                .min(14) as i32
+                + 1
+        }));
+    }
+
+    pub(super) fn drag(&mut self, i: i32, x: i32, y: i32) {
+        if self.editor.pending.is_some() {
+            return;
+        }
+        if let Some(s) = self.screens.get(i as usize)
+            && let Some(p) = self.editor.draft.get(&s.key)
+        {
+            self.selected = s.key.clone();
+            let (x, y) = (p.x.saturating_add(x), p.y.saturating_add(y));
+            layout::move_to(&mut self.editor.draft, &s.key, x, y, 90);
+            self.render();
+        }
+    }
+
+    fn snapshot(&self) -> Setup {
+        Setup {
+            layout: layout::current(&self.screens),
+            wallpapers: self
+                .screens
+                .iter()
+                .map(|s| (s.key.clone(), self.config.displays[&s.key].clone()))
+                .collect(),
+        }
+    }
+
+    pub(super) fn load_setup(&mut self, name: &str) -> Result<(), String> {
+        let setup = self
+            .config
+            .setups
+            .get(name)
+            .ok_or("Choose a saved profile.")?;
+        self.editor.draft = setup.layout.clone();
+        self.editor.chosen = name.to_string();
+        if let Some(ui) = &self.ui {
+            ui.set_setup_name(name.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn workspace_action(&mut self, name: &str, index: i32) -> bool {
+        if self.editor.pending.is_some() {
+            if matches!(name, "keep" | "revert") {
+                self.finish_preview(name == "keep");
+            }
+            return true;
+        }
+        if name != "delete" {
+            self.editor.delete.clear();
+        }
+        if !matches!(
+            name,
+            "workspace"
+                | "reset"
+                | "size"
+                | "rate"
+                | "rotate"
+                | "primary"
+                | "nudge"
+                | "mirror"
+                | "preview"
+                | "identify"
+                | "load"
+                | "save-setup"
+                | "update-setup"
+                | "rename"
+                | "delete"
+                | "restore-setup"
+        ) {
+            return false;
+        }
+        if let Err(e) = self.edit(name, index as usize) {
+            self.notice = e;
+        }
+        true
+    }
+
+    fn edit(&mut self, name: &str, i: usize) -> Result<(), String> {
+        let key = self.selected.clone();
+        let chosen = self.editor.chosen.clone();
+        let entered = self
+            .ui
+            .as_ref()
+            .map(|u| u.get_setup_name().trim().to_string())
+            .unwrap_or_default();
+        let fresh = || -> Result<(), String> {
+            if entered.is_empty() || entered.chars().count() > 60 {
+                return Err("Use a profile name of 1–60 characters.".into());
+            }
+            if self.config.setups.contains_key(&entered) {
+                return Err("That profile already exists. Use Update to replace it.".into());
+            }
+            Ok(())
+        };
+        match name {
+            "workspace" | "reset" => {
+                self.editor.draft = layout::current(&self.screens);
+                self.editor.chosen.clear();
+                if let Some(ui) = &self.ui {
+                    ui.set_setup_name(Default::default());
+                }
+            }
+            "save-setup" => {
+                fresh()?;
+                self.config.setups.insert(entered.clone(), self.snapshot());
+                self.load_setup(&entered)?;
+            }
+            "load" => {
+                if i == 0 {
+                    return self.edit("reset", 0);
+                }
+                let name = self
+                    .config
+                    .setups
+                    .keys()
+                    .nth(i - 1)
+                    .ok_or("Missing profile.")?
+                    .clone();
+                self.load_setup(&name)?;
+            }
+            "rename" => {
+                fresh()?;
+                let old = self
+                    .config
+                    .setups
+                    .remove(&chosen)
+                    .ok_or("Choose a profile first.")?;
+                self.config.setups.insert(entered.clone(), old);
+                for n in &mut self.config.reconnect {
+                    if *n == chosen {
+                        *n = entered.clone()
+                    }
+                }
+                self.load_setup(&entered)?;
+            }
+            "update-setup" => {
+                if chosen.is_empty() {
+                    return Err("Choose a profile first.".into());
+                }
+                self.config.setups.insert(chosen.clone(), self.snapshot());
+                self.load_setup(&chosen)?;
+            }
+            "delete" => {
+                if chosen.is_empty() {
+                    return Err("Choose a profile first.".into());
+                }
+                if self.editor.delete != chosen {
+                    self.editor.delete = chosen;
+                    return Err("Press Delete again to remove the selected profile.".into());
+                }
+                self.config.setups.remove(&chosen);
+                self.config.reconnect.retain(|n| n != &chosen);
+                self.editor.delete.clear();
+                return self.edit("reset", 0);
+            }
+            "restore-setup" => {
+                let setup = self
+                    .config
+                    .setups
+                    .get(&chosen)
+                    .ok_or("Choose a profile first.")?;
+                let was = self.config.reconnect.contains(&chosen);
+                self.config.reconnect.retain(|n| {
+                    self.config
+                        .setups
+                        .get(n)
+                        .is_some_and(|s| !s.layout.keys().eq(setup.layout.keys()))
+                });
+                if !was {
+                    self.config.reconnect.push(chosen)
+                }
+            }
+            "preview" => return self.begin_preview((!chosen.is_empty()).then_some(chosen)),
+            "identify" => return self.identify(),
+            _ => {
+                let (sizes, rates) = self.modes();
+                let draft = &mut self.editor.draft;
+                let mut p = draft
+                    .get(&key)
+                    .ok_or("Select an attached display.")?
+                    .clone();
+                match name {
+                    "size" => {
+                        let &(w, h) = sizes.get(i).ok_or("Unsupported resolution.")?;
+                        let screen = self
+                            .screens
+                            .iter()
+                            .find(|s| s.key == key)
+                            .ok_or("Disconnected.")?;
+                        p.mode = layout::supported(screen, p.rotation)
+                            .into_iter()
+                            .filter(|m| (m.width, m.height) == (w, h))
+                            .min_by_key(|m| m.millihz.abs_diff(p.mode.millihz))
+                            .ok_or("Unsupported mode.")?;
+                    }
+                    "rate" => p.mode.millihz = *rates.get(i).ok_or("Unsupported rate.")?,
+                    "rotate" => {
+                        let turn = i as u32 * 90;
+                        p.mode = p.mode.rotated(p.rotation, turn);
+                        p.rotation = turn;
+                    }
+                    "primary" => {
+                        layout::make_main(draft, &key);
+                        return Ok(());
+                    }
+                    "nudge" => {
+                        let (dx, dy) = [(-1, 0), (0, -1), (0, 1), (1, 0)][i];
+                        layout::move_to(draft, &key, p.x + dx, p.y + dy, 0);
+                        return Ok(());
+                    }
+                    "mirror" => {
+                        if i == 0 {
+                            p.mirror = None;
+                            p.x = draft
+                                .values()
+                                .map(|v| v.x + v.mode.width as i32)
+                                .max()
+                                .unwrap_or(0);
+                            p.y = 0;
+                        } else {
+                            let source = self
+                                .screens
+                                .iter()
+                                .filter(|s| s.key != key)
+                                .nth(i - 1)
+                                .ok_or("Select a source.")?;
+                            if draft[&source.key].mirror.is_some() {
+                                return Err("Choose an independent source screen.".into());
+                            }
+                            if p.x == 0 && p.y == 0 {
+                                layout::make_main(draft, &source.key);
+                            }
+                            p.mirror = Some(source.key.clone());
+                        }
+                    }
+                    _ => return Ok(()),
+                }
+                draft.insert(key, p);
+                layout::sync_mirrors(draft);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_preview(&mut self, profile: Option<String>) -> Result<(), String> {
+        if self.editor.pending.is_some() {
+            return Err("Confirm or revert the current preview first.".into());
+        }
+        if self.scanning {
+            return Err("Wait for the current scan to finish.".into());
+        }
+        let setup = profile
+            .map(|n| {
+                self.config
+                    .setups
+                    .get(&n)
+                    .cloned()
+                    .ok_or("Unknown profile.")
+            })
+            .transpose()?;
+        if let Some(s) = &setup {
+            for p in s.wallpapers.values() {
+                if p.folders.iter().any(|f| !f.is_dir())
+                    || (!p.slides && p.single.as_ref().is_some_and(|f| !f.is_file()))
+                {
+                    return Err("A saved wallpaper or folder is unavailable.".into());
+                }
+            }
+        }
+        let changed = self.editor.draft != layout::current(&self.screens);
+        if changed {
+            layout::validate(&self.editor.draft, &self.screens)?;
+        }
+        if self.ui.is_none() {
+            self.open().map_err(|e| e.to_string())?;
+        }
+        let transaction = if self.path.is_some() && changed {
+            let live = platform::displays()?;
+            if layout::current(&live) != layout::current(&self.screens) {
+                return Err("Displays changed. Refresh the layout.".into());
+            }
+            layout::validate(&self.editor.draft, &live)?;
+            Some(platform::Transaction::begin(&self.editor.draft)?)
+        } else {
+            None
+        };
+        self.editor.pending = Some(Preview {
+            transaction,
+            deadline: Instant::now() + Duration::from_secs(15),
+            profile: setup,
+        });
+        self.clock.stop();
+        self.reconnect.stop();
+        self.folder_changes.stop();
+        self.editor
+            .timer
+            .start(TimerMode::Repeated, Duration::from_millis(250), || {
+                with_app(App::check_preview)
+            });
+        self.render();
+        Ok(())
+    }
+
+    pub(super) fn check_preview(&mut self) {
+        if let Some(p) = &self.editor.pending {
+            if Instant::now() >= p.deadline {
+                self.finish_preview(false);
+            } else if let Some(ui) = &self.ui {
+                ui.set_countdown(
+                    (p.deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_secs()
+                        + 1)
+                    .min(15) as i32,
+                );
+            }
+        }
+    }
+    #[cfg(feature = "ui-test")]
+    pub(super) fn expire_preview(&mut self) {
+        self.editor.pending.as_mut().unwrap().deadline = Instant::now();
+        self.check_preview();
+    }
+    pub(super) fn finish_preview(&mut self, keep: bool) {
+        let Some(mut preview) = self.editor.pending.take() else {
+            return;
+        };
+        self.editor.timer.stop();
+        let keep = keep && Instant::now() < preview.deadline;
+        let result = match &mut preview.transaction {
+            Some(tx) if keep => tx.keep(),
+            Some(tx) => tx.revert(),
+            None => Ok(()),
+        };
+        drop(preview.transaction);
+        match result {
+            Err(e) => self.notice = e,
+            Ok(()) if keep => {
+                if let Some(s) = preview.profile {
+                    self.config.displays.extend(s.wallpapers);
+                }
+                if self.path.is_none() {
+                    for s in &mut self.screens {
+                        let p = &self.editor.draft[&s.key];
+                        s.x = p.x as f32;
+                        s.y = p.y as f32;
+                        s.w = p.mode.width as f32;
+                        s.h = p.mode.height as f32;
+                        s.width = p.mode.width;
+                        s.height = p.mode.height;
+                        s.caps.current = p.mode;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.editor.chosen.clear();
+        if self.path.is_some() {
+            self.enumerate();
+        } else {
+            self.connect();
+        }
+        self.update();
+    }
+}

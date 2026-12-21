@@ -5,17 +5,14 @@ cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=12.0
 export CARGO_TARGET_DIR="$PWD/target"
 case "$(uname -m)" in
-    x86_64)
+    x86_64|arm64)
+        arch=$(uname -m)
         cargo build --locked --release
         binary=target/release/wall-relay
         ;;
-    arm64)
-        cargo build --locked --release --target x86_64-apple-darwin
-        binary=target/x86_64-apple-darwin/release/wall-relay
-        ;;
     *) echo "An Intel or Apple silicon Mac is required to build." >&2; exit 1 ;;
 esac
-lipo "$binary" -verify_arch x86_64
+lipo "$binary" -verify_arch "$arch"
 
 app=dist/WallRelay.app
 contents="$app/Contents"

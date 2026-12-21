@@ -1,4 +1,4 @@
-import { ComboBox } from "std-widgets.slint";
+import { ComboBox, LineEdit } from "std-widgets.slint";
 import { Look, Label, Hint, Head, Action, Toggle } from "controls.slint";
 export struct Monitor { name:string, photo:image, cx:float, cy:float, w:float, h:float, laptop:bool, active:bool }
 export struct Tile { name:string, photo:image, active:bool }
@@ -39,21 +39,52 @@ export component WallRelay inherits Window {
     in property <int> total;
     in-out property <int> frequency;
     in-out property <bool> prefs;
+    in-out property <int> workspace;
+    in property <[string]> sizes;
+    in property <[string]> rates;
+    in property <[string]> mirror-names;
+    in property <[string]> setups;
+    in property <int> size-index;
+    in property <int> rate-index;
+    in property <int> turn-index;
+    in property <int> mirror-index;
+    in property <string> mode-info;
+    in property <string> coordinates;
+    in property <string> plan;
+    in property <bool> primary;
+    in property <bool> changed-layout;
+    in property <int> countdown;
+    in property <bool> restore-setup;
+    in property <int> setup-index;
+    in-out property <string> setup-name;
+    callback drag(int, int, int);
     callback action(string, int);
     changed dark => { Look.dark = root.dark; }
     property <length> section: min(root.height * 0.49, root.height - 338px);
     property <length> panel: min(354px,root.width*0.34);
+    Rectangle {
+        height:50px;y:0;background:Look.bar;
+        HorizontalLayout {
+            height:32px;width:338px;spacing:4px;
+            for title[i] in ["Wallpapers", "Displays", "Profiles"]: Action {
+                width:110px; label:title;active:root.workspace==i;
+                pressed=>{root.workspace=i;root.action("workspace",i);}
+            }
+        }
+        Action {x:16px;width:90px;label:"Identify";framed:true;pressed=>{root.action("identify",0);}}
+        Action {x:parent.width - 48px;glyph:@image-url("icons/gear.svg");description:"Settings";pressed=>{root.prefs=true;}}
+    }
     stage := Rectangle {
-        y:0px;
-        height: root.section;
+        y:50px;
+        height: root.section - 50px;
         background: Look.stage;
         Image {width:100%;height:100%;image-fit:preserve;source:@image-url("icons/dots.svg"); horizontal-tiling:repeat; vertical-tiling:repeat; colorize: Look.dark ? #34353b : #d1d5e1;}
-        property <length> scale: min((self.width - 125px) / max(1,root.span-w),(self.height - 56px)/max(1,root.span-h));
+        property <length> scale: min((self.width - 84px) / max(1,root.span-w),(self.height - 76px)/max(1,root.span-h));
         for d[i] in root.monitors: Rectangle {
-            width: max(24px,min(d.w * stage.scale - 26px, (d.h * stage.scale - 48px)*d.w/d.h));
+            width: max(62px,d.w * stage.scale - 16px);
             height: self.width*d.h/d.w;
-            x: stage.width/2 + d.cx*stage.scale - self.width/2;
-            y: stage.height/2 + d.cy*stage.scale - self.height/2 - 14px;
+            x: stage.width/2 + d.cx*stage.scale - self.width/2 + hover.dx;
+            y: stage.height/2 + d.cy*stage.scale - self.height/2 - 14px + hover.dy;
             accessible-role: button; accessible-label:d.name;
             accessible-action-default=>{root.action("monitor",i);}
             Rectangle {
@@ -80,12 +111,24 @@ export component WallRelay inherits Window {
             }
             if d.laptop: Rectangle {width:parent.width + 24px; height:8px; y:parent.height; background:@linear-gradient(180deg,#dcdde2,#84868b);border-radius:4px;}
             Hint {y:parent.height + (d.laptop ? 13px : 22px);width:max(68px,parent.width);height:18px;text:d.name;color:d.active ? Look.accent : Look.sub; font-weight:d.active ? 600 : 450;horizontal-alignment:center;}
-            hover := TouchArea {mouse-cursor:pointer;clicked=>{root.action("monitor",i);}}
+            hover := TouchArea {
+                property <length> dx;
+                property <length> dy;
+                mouse-cursor:pointer;
+                moved=>{if self.pressed && root.workspace==1 {self.dx+=self.mouse-x - self.pressed-x; self.dy+=self.mouse-y - self.pressed-y;}}
+                pointer-event(e)=>{
+                    if e.kind==PointerEventKind.up && (abs(self.dx)>3px || abs(self.dy)>3px) {
+                        root.drag(i,round(self.dx/stage.scale),round(self.dy/stage.scale));
+                    }
+                    if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel { self.dx=0px;self.dy=0px; }
+                }
+                clicked=>{root.action("monitor",i);}
+            }
         }
-        Action {x:parent.width - 48px;y:12px;glyph:@image-url("icons/gear.svg");description:"Settings";pressed=>{root.prefs=true;}}
         if root.monitors.length == 0: Label {text:"Waiting for a display…";horizontal-alignment:center;}
     }
     config := Rectangle {
+        visible:root.workspace==0;
         y: root.section; height:root.height - self.y; width:root.panel;x:0;
         background:Look.bar;
         Rectangle {x:parent.width - 1px;width:1px;background:Look.line;}
@@ -121,6 +164,7 @@ export component WallRelay inherits Window {
         }
     }
     library := Rectangle {
+        visible:root.workspace==0;
         x:root.panel + 24px;y:root.section + 19px;width:root.width - root.panel - 48px;height:root.height - self.y - 15px;
         Head {x:0px;y:0px;text:"Wallpapers";height:32px;}
         Action {x:parent.width - 113px;y:0;width:113px;label:"Add folder";glyph:@image-url("icons/add.svg");framed:true;pressed=>{root.action("add",0);}}
@@ -168,6 +212,51 @@ export component WallRelay inherits Window {
             Action {x:80px;glyph:@image-url("icons/next.svg");description:"Next wallpaper";pressed=>{root.action("next",0);}}
         }
     }
+    if root.workspace>0: Rectangle {
+        y:root.section;height:root.height - self.y;
+        Rectangle {
+            x:0;width:root.panel;background:Look.bar;
+            Head {x:24px;y:23px;height:26px;width:parent.width - 48px;text:root.workspace==1 ? root.display-name : "Saved profiles";}
+            if root.workspace==1: Rectangle {
+                Hint {x:24px;y:55px;height:22px;width:parent.width - 48px;text:root.mode-info;}
+                Label {x:24px;y:93px;height:24px;text:root.coordinates;}
+                Hint {x:24px;y:123px;height:24px;text:"Drag a screen or adjust its position.";}
+                for arrow[i] in ["←", "↑", "↓", "→"]: Action {
+                    x:24px + i*50px;y:156px;width:44px;framed:true;label:arrow;
+                    enabled:root.mirror-index==0;pressed=>{root.action("nudge",i);}
+                }
+                Action {x:24px;y:214px;width:parent.width - 48px;enabled:!root.primary && root.mirror-index==0;framed:true;label:root.primary ? "Main display" : "Make main display";pressed=>{root.action("primary",0);}}
+                Hint {x:24px;y:parent.height - 61px;height:30px;width:parent.width - 48px;text:root.changed-layout ? "Changes pending" : "Current desktop";}
+            }
+            if root.workspace==2: Rectangle {
+                ComboBox {x:24px;y:68px;width:parent.width - 48px;height:36px;model:root.setups;current-index:root.setup-index;selected(v)=>{root.action("load",self.current-index);}}
+                LineEdit {x:24px;y:124px;width:parent.width - 48px;height:36px;placeholder-text:"New profile name";text <=> root.setup-name;}
+                Action {x:24px;y:175px;width:parent.width - 48px;framed:true;label:"Save current desktop";pressed=>{root.action("save-setup",0);}}
+                Action {x:24px;y:222px;width:(parent.width - 58px)/2;framed:true;label:"Rename";enabled:root.setup-index>0;pressed=>{root.action("rename",0);}}
+                Action {x:parent.width/2 + 5px;y:222px;width:(parent.width - 58px)/2;framed:true;label:"Delete";enabled:root.setup-index>0;pressed=>{root.action("delete",0);}}
+            }
+        }
+        Rectangle {
+            x:root.panel;width:parent.width - self.x;
+            if root.workspace==1: Rectangle {
+                Head {x:28px;y:23px;height:26px;text:"Display settings";}
+                for title[i] in ["Resolution", "Refresh rate", "Rotation", "Desktop"]: Label {x:28px;y:65px + i*44px;height:34px;text:title;}
+                ComboBox {x:164px;y:65px;width:parent.width - 192px;height:34px;enabled:root.mirror-index==0;model:root.sizes;current-index:root.size-index;selected(v)=>{root.action("size",self.current-index);}}
+                ComboBox {x:164px;y:109px;width:parent.width - 192px;height:34px;model:root.rates;current-index:root.rate-index;selected(v)=>{root.action("rate",self.current-index);}}
+                ComboBox {x:164px;y:153px;width:parent.width - 192px;height:34px;model:["0°","90°","180°","270°"];current-index:root.turn-index;enabled:root.windows && root.mirror-index==0;selected(v)=>{root.action("rotate",self.current-index);}}
+                ComboBox {x:164px;y:197px;width:parent.width - 192px;height:34px;model:root.mirror-names;current-index:root.mirror-index;selected(v)=>{root.action("mirror",self.current-index);}}
+                Hint {x:28px;y:237px;width:parent.width - 56px;height:30px;text:root.mirror-index>0 ? "Mirrored displays share the source wallpaper." : "Confirm within 15 seconds or the previous layout returns.";}
+            }
+            if root.workspace==2: Rectangle {
+                Head {x:28px;y:23px;height:26px;text:"Profile preview";}
+                Label {x:28px;y:64px;height:85px;width:parent.width - 56px;text:root.plan;wrap:word-wrap;vertical-alignment:top;}
+                if root.setup-index>0: Toggle {x:28px;y:156px;width:parent.width - 56px;label:"Restore on matching display reconnect";checked:root.restore-setup;toggled=>{root.action("restore-setup",0);}}
+                if root.setup-index>0: Action {x:28px;y:211px;width:195px;label:"Update from current desktop";framed:true;pressed=>{root.action("update-setup",0);}}
+            }
+            Action {x:parent.width - 272px;y:parent.height - 58px;width:94px;framed:true;label:"Reset";pressed=>{root.action("reset",0);}}
+            Action {x:parent.width - 168px;y:parent.height - 58px;width:140px;accent:true;label:root.workspace==1 ? "Preview changes" : "Apply profile";enabled:root.workspace==1 ? root.changed-layout : root.setup-index>0;pressed=>{root.action("preview",0);}}
+        }
+    }
     Rectangle {y:root.section;height:1px;background:Look.line;}
     if root.prefs: Rectangle {
         background:#10122055;
@@ -188,6 +277,17 @@ export component WallRelay inherits Window {
             Hint {x:24px;y:parent.height - 106px;height:20px;text:root.using-software ? "Active renderer · Software" : "Active renderer · GPU";}
             Hint {x:24px;y:parent.height - 61px;height:36px;text:"WallRelay 0.1.0 · GPL-3.0";}
             Action {x:304px;y:parent.height - 58px;width:88px;label:"Done";accent:true;pressed=>{root.prefs=false;}}
+        }
+    }
+    if root.countdown>0: Rectangle {
+        background:#10122088;
+        TouchArea {}
+        Rectangle {
+            width:400px;height:168px;background:Look.paper;border-radius:14px;
+            Head {x:24px;y:19px;height:32px;text:"Keep this display setup?";}
+            Hint {x:24px;y:53px;height:24px;text:"Reverting in " + root.countdown + " seconds";}
+            Action {x:24px;y:106px;width:168px;framed:true;label:"Revert";pressed=>{root.action("revert",0);}}
+            Action {x:208px;y:106px;width:168px;accent:true;label:"Keep changes";pressed=>{root.action("keep",0);}}
         }
     }
     if root.notice!="": Rectangle {

@@ -7,13 +7,31 @@ fn screen(name: &str, x: f32, w: f32, h: f32, width: u32, height: u32, builtin: 
         key: name.into(),
         name: name.into(),
         x,
-        y: -h / 2.,
+        y: 0.,
         w,
         h,
         width,
         height,
         builtin,
         desktop: Default::default(),
+        caps: {
+            let current = crate::layout::Mode {
+                width,
+                height,
+                millihz: 60000,
+            };
+            crate::layout::Capabilities {
+                current,
+                modes: vec![
+                    current,
+                    crate::layout::Mode {
+                        millihz: 120000,
+                        ..current
+                    },
+                ],
+                ..Default::default()
+            }
+        },
     }
 }
 
@@ -41,9 +59,9 @@ pub fn verify(software: bool) -> Result<(), Box<dyn Error>> {
     let mut app = App {
         software,
         screens: vec![
-            screen("Main display", 0., 2560., 1440., 7680, 4320, false),
-            screen("Vertical display", 2560., 1080., 1920., 4320, 7680, false),
-            screen("Built-in display", -1792., 1792., 1120., 3584, 2240, true),
+            screen("Studio display", 0., 7680., 4320., 7680, 4320, false),
+            screen("Vertical display", 7680., 4320., 7680., 4320, 7680, false),
+            screen("Built-in display", -3584., 3584., 2240., 3584, 2240, true),
         ],
         ..Default::default()
     };
@@ -169,9 +187,58 @@ fn exercise(app: &mut App, step: u32) -> Result<(), Box<dyn Error>> {
             app.event(8);
             app.event(1);
         }
-        _ => {
+        5 => {
             capture(app, "reopened")?;
-            println!("Verified playback, orientations, thumbnails, menu and window reopen.");
+            let ui = app.ui.as_ref().unwrap();
+            ui.set_workspace(1);
+            app.action("workspace", 1, vec![]);
+            app.action("rate", 1, vec![]);
+        }
+        6 => {
+            capture(app, "displays")?;
+            app.action("preview", 0, vec![]);
+            if app.editor.pending.is_none() {
+                return Err(format!("No preview: {}", app.notice).into());
+            }
+        }
+        7 => {
+            capture(app, "confirm")?;
+            app.action("revert", 0, vec![]);
+            if app.editor.draft != crate::layout::current(&app.screens) {
+                return Err("Failed to revert".into());
+            }
+            let ui = app.ui.as_ref().unwrap();
+            ui.set_workspace(2);
+            ui.set_setup_name("Work".into());
+            app.action("save-setup", 0, vec![]);
+        }
+        8 => {
+            capture(app, "profiles")?;
+            if !app.config.setups.contains_key("Work") {
+                return Err("Profile not saved".into());
+            }
+            app.action("preview", 0, vec![]);
+            if app.editor.pending.is_none() {
+                return Err("Missing profile preview".into());
+            }
+            app.expire_preview();
+            if app.editor.pending.is_some() {
+                return Err("Preview did not expire".into());
+            }
+        }
+        9 => {
+            app.action("workspace", 1, vec![]);
+            app.action("rate", 1, vec![]);
+            app.action("preview", 0, vec![]);
+            app.action("keep", 0, vec![]);
+        }
+        _ => {
+            if app.editor.draft[&key].mode.millihz != 120000 {
+                return Err("Confirmation lost the mode".into());
+            }
+            println!(
+                "Verified playback, window reopening, display editing, profile save, revert, timeout and confirmation."
+            );
             slint::quit_event_loop()?;
         }
     }
