@@ -1,90 +1,167 @@
 # WallRelay
 
-WallRelay manages display layouts, wallpapers and independent slideshows. It uses Rust, Slint and native desktop APIs. Build targets include Windows 10 and 11 x64, Windows 11 ARM64 and macOS 12 or later on Intel and Apple silicon. See the [verification matrix](docs/verification.md) for tested configurations.
+Arrange your monitors, choose a wallpaper or slideshow for each screen, and save the whole setup as a profile. Keep a fixed photo on your laptop while a portrait monitor cycles through a folder of photos. When you reconnect your dock, WallRelay can offer to restore that layout.
 
-![WallRelay showing three displays, two landscape and one portrait, with a six-image wallpaper grid](docs/wallrelay.png)
+[Build on Windows](#windows) · [Build on macOS](#macos) · [Set up your displays](#set-up-your-displays) · [Troubleshooting](#troubleshooting) · [Roadmap](https://github.com/Prem-Tomar/wall-relay/issues/29)
+
+![Wallpapers tab with a laptop, a landscape monitor running a slideshow and a portrait monitor](docs/wallrelay.png)
+
+## Platform support
+
+WallRelay uses Rust, Slint and native desktop APIs. The desktop app runs independently of Python and the optional Go client.
+
+| Build target | Verification status |
+| --- | --- |
+| Windows 10 and 11 x64 | Windows 11 x64 build, installation and simulated desktop tests passed. Windows 10 and live display changes still need testing. |
+| Windows 11 ARM64 | Cross-compiled and packaged. Native hardware testing is pending. |
+| macOS 12 or later, Intel and Apple silicon | Build scripts are available for both architectures. Native builds and hardware checks are pending for this revision. |
+
+The [verification report](docs/verification.md) separates simulated tests from physical display checks. The screenshots here use simulated monitors and generated photos.
 
 ## Build and launch
 
+Build WallRelay from source with Git and Rust 1.96 or newer. The scripts put executables, app bundles and installers in `dist/`. Both `dist/` and Cargo’s `target/` directory stay out of version control.
+
+Clone the repository and run the commands for your platform from the project root.
+
+```console
+git clone https://github.com/Prem-Tomar/wall-relay.git
+cd wall-relay
+```
+
 ### Windows
 
-Run `WallRelay-Setup.exe` to install for the current user. The installer offers Start menu and desktop shortcuts and optional startup at sign-in. The gear menu controls sign-in visibility, taskbar visibility, minimize and close behavior, and software rendering. If you hide the taskbar button, minimizing always sends WallRelay to the system tray. To pin the app, right-click WallRelay in Start and choose **Pin to taskbar**.
-
-Install Rust 1.96 or newer with the MSVC toolchain and Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK. Run these commands in PowerShell from the project directory.
+Install the Rust MSVC toolchain, Visual Studio Build Tools with **Desktop development with C++**, and the Windows SDK. Run the x64 build in PowerShell.
 
 ```powershell
 .\scripts\build-windows.ps1
 .\dist\WallRelay.exe
 ```
 
-To produce `dist\WallRelay-Setup.exe`, install Inno Setup 7 and run `.\scripts\build-installer.ps1`. Use `-Compiler` to specify a custom path to ISCC.exe. Uninstall from Windows Settings. Your wallpaper files and profiles are retained.
+<details>
+<summary>Build a Windows installer or target Windows 11 ARM64</summary>
 
-For Windows 11 ARM64, install the Visual Studio ARM64 C++ build tools and Windows SDK libraries. Run `rustup target add aarch64-pc-windows-msvc` and then `.\scripts\build-installer.ps1 -Arm64` with the ARM64 linker and libraries available. The script checks the executable architecture and writes `dist\arm64\WallRelay.exe` and `dist\WallRelay-Setup-arm64.exe`.
+Install Inno Setup 7 and run `.\scripts\build-installer.ps1` to create `dist\WallRelay-Setup.exe`. Use `-Compiler` to supply the path to `ISCC.exe` if needed. Run the installer to install WallRelay for the current user with optional shortcuts and startup at sign-in. Uninstalling from Windows Settings leaves your photos and profiles in place.
 
-The installers and executables are unsigned. Keep a portable executable in a permanent location before enabling **Open at login**. Left-click the system tray icon to open the window or right-click it for playback controls and **Quit**. Launching the executable again reopens the running instance.
+For Windows 11 ARM64, add the Visual Studio ARM64 C++ tools and SDK libraries. With the ARM64 linker available, run the following in PowerShell.
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+.\scripts\build-installer.ps1 -Arm64
+```
+
+To build only the ARM64 executable, run `.\scripts\build-windows.ps1 -Arm64`.
+
+The ARM64 installer build checks the executable architecture and writes `dist\arm64\WallRelay.exe` and `dist\WallRelay-Setup-arm64.exe`. Windows executables and installers are unsigned.
+
+</details>
 
 ### macOS
 
-Install the Xcode command line tools and Rust 1.96 or newer. To cross-compile the Intel build on an Apple silicon Mac, first run `rustup target add x86_64-apple-darwin`.
+Install the Xcode command line tools, then build for the current Mac.
 
 ```sh
 ./scripts/build-macos.sh
 open dist/WallRelay.app
 ```
 
-The script builds for the current architecture by default. Use `WALLRELAY_MAC_ARCH=x86_64 ./scripts/build-macos.sh` for the Intel build on Apple silicon. Each build verifies the architecture with `lipo` and replaces the local app bundle. The bundle has an ad hoc signature and is not notarized. Put it in its permanent location before enabling **Open at login**.
+The script checks the architecture with `lipo` and signs the bundle locally. The app is not notarized.
+
+<details>
+<summary>Build for Intel on Apple silicon</summary>
+
+```sh
+rustup target add x86_64-apple-darwin
+WALLRELAY_MAC_ARCH=x86_64 ./scripts/build-macos.sh
+```
+
+Both builds write to `dist/WallRelay.app`. Copy the first bundle elsewhere if you need both.
+
+</details>
 
 ## Set up your displays
 
-1. Select a screen in the map. The arrangement follows your system's display settings.
-2. Choose **Single** and **Choose image…** for a fixed photo. For a slideshow, choose **Slideshow** and **Add folder**. You can select multiple folders. WallRelay applies the first matching photo when you set up a new slideshow.
-3. Set the interval and shuffle preference. Select a thumbnail to display it immediately. The arrows and pause button affect the selected screen.
-4. Open the gear menu for login and background preferences. By default, closing the window leaves slideshows running. Use the Windows system tray or macOS menu bar icon to reopen WallRelay, pause or advance all slideshows, or quit.
+### Give each screen its own wallpaper
 
-WallRelay reads subfolders and skips hidden entries. Removing a folder from a profile leaves the files on disk. Profiles are keyed by display ID so they survive disconnection.
+1. Click **Identify** to show a number on each monitor for four seconds. Press **Esc** to dismiss the numbers early.
+2. In **Wallpapers**, select a screen on the map. Choose **Single** → **Choose image…** for a fixed photo, or **Slideshow** → **Add folder** for a rotating collection.
+3. Set the interval and **Shuffle** for that screen. Click a thumbnail to show it immediately. The arrows and pause button control only the selected screen.
+4. Select another screen and repeat. You can use the same folder on a portrait and a landscape monitor. Each screen shows only matching images.
 
-### Display layouts and profiles
+WallRelay scans subfolders, skips hidden entries and accounts for EXIF rotation. Square images match square screens. Removing a folder from WallRelay leaves the files on disk.
 
-WallRelay stays in a resizable window, including when arranging screens. Maximize and full screen are disabled. Minimize and tray preferences still apply.
+WallRelay keeps visible previews at up to 800 pixels on the longest side and sends the original file to the desktop. **Fill** crops the edges to preserve proportions. On Windows, applying a wallpaper sets the system-wide fit to **Fill** for every monitor. Each extended screen can still show a different photo.
 
-1. Choose **Identify** to show screen numbers for four seconds. Press Escape to dismiss them sooner. In **Displays**, select a screen by number or click it on the map.
-2. Choose **Arrange displays…** to open the large map. Drag a numbered image to a free edge. The blue outline shows where it will land. For precise positioning, choose the display to move, its neighbor and the alignment, then select **Left**, **Right**, **Above** or **Below**. Unavailable positions are dimmed. Nudge with the arrows, undo a move or line up every screen in a row. **Cancel** discards this arrangement. **Done** returns to Displays with your draft.
-3. Pick a resolution, refresh rate and main display. On Windows, **Rotation** shows the angle, orientation and resulting resolution. The map updates as you choose an angle. If the new shape leaves a gap or overlap, use **Arrange displays…** to reconnect it. A mirrored screen follows its source wallpaper. Extend it again to restore independent playback.
-4. Choose **Preview changes**, check the physical screens and select **Keep changes** within 15 seconds. Choose **Revert** or let the timer expire to undo the changes.
-5. Open **Profiles**, enter a name and choose **Save current desktop**. To switch, select a saved entry and choose **Apply profile**. Wallpaper preferences take effect after confirmation. Enable **Restore on matching display reconnect** to prompt for that profile when the same screens reconnect.
-6. Open Settings to assign keyboard shortcuts for identification, playback or profile previews. Use **Quit** from the tray or menu bar to end background playback and release shortcuts.
+### Preview a layout
 
-**Why is Preview changes dimmed?** Selecting a monitor or choosing its current rotation leaves the layout unchanged. Choose a different setting or move a display, then select **Done** in Arrange. If the map shows a gap or overlap, use **Arrange displays…** to snap the screens together. When the blue **Preview changes** button is available, it applies the new layout temporarily. Only **Keep changes** saves it.
+| Displays | Profiles |
+| --- | --- |
+| [![Portrait monitor selected with resolution, refresh rate and rotation controls](docs/displays.png)](docs/displays.png) | [![Work profile preview with three screens and reconnect preferences](docs/profiles.png)](docs/profiles.png) |
 
-Windows scaling is shown for reference. Change it in Windows Display Settings. For macOS rotation and mirroring, use System Settings. Windows shows read-only HDR status where available. **Read external brightness** queries an independent external monitor on demand. A monitor, dock or cable may prevent a reading.
+1. In **Displays**, select a monitor. Choose a supported resolution and refresh rate, or select **Make main display**.
+2. Open **Arrange displays…**. Drag a screen to a free edge or choose its neighbor, side and alignment. The blue outline shows where it will land. Use the arrows for fine adjustments.
+3. Choose **Done** to return to your draft or **Cancel** to discard the arrangement.
+4. Click **Preview changes** and check that you can see each screen and move the pointer between them.
 
-### Image handling
+> Select **Keep changes** within **15 seconds** to save the layout. Choose **Revert** or let the countdown expire to return to the previous layout.
 
-- Supported extensions include JPEG, PNG, HEIC, HEIF, TIFF, BMP and WebP. Decoding and wallpaper support depend on the operating system and installed codecs.
-- Image orientation includes EXIF rotation. A portrait screen accepts only portrait images, a landscape screen only landscape images, and a square screen only square images.
-- **Fill** preserves proportions and crops excess edges. For example, a 16∶9 wallpaper on a 16∶10 display loses some width on both sides.
-- Windows uses a shared wallpaper fit setting. Applying a wallpaper in WallRelay sets **Fill** for all displays. Each display can still show a different photo.
-- The interface uses GPU acceleration when available and falls back to software. After quitting WallRelay, run `.\dist\WallRelay.exe --software` on Windows or `dist/WallRelay.app/Contents/MacOS/WallRelay --software` on macOS to force software rendering.
-- Windows Imaging Component and macOS ImageIO produce previews up to 800 pixels on their longest side. WallRelay retains only visible thumbnails and monitor previews and passes the original file to the desktop.
+On Windows, you can preview rotation and mirroring where supported. Mirrored screens share the source wallpaper. Extend the desktop again to resume independent playback. Use Windows Display Settings for scaling and macOS System Settings for rotation and mirroring.
 
-### Local data
+### Save a setup for later
 
-**Open at login** is off by default. Disable it before moving or removing the app. Enabling it again records the new executable path.
+In **Profiles**, enter a name such as **Work** and choose **Save current desktop**. To switch back, select **Work**, review the preview and choose **Apply profile**. Wallpaper preferences take effect after you confirm the layout.
 
-| Platform | Settings | Startup entry |
+Enable **Restore on matching display reconnect** to get a confirmation prompt when those screens return. This is off by default. If you move to a different computer, create a profile there using its display IDs and local photo folders.
+
+## Background playback and shortcuts
+
+By default, closing the window leaves slideshows running. Use the Windows system tray or macOS menu bar to reopen WallRelay, control all slideshows or choose **Quit**. Quitting also releases keyboard shortcuts.
+
+- In **Settings** → **Keyboard shortcuts…**, assign a key combination to identify displays, control one or all slideshows, or preview a profile.
+- On Windows, Settings also controls taskbar visibility and minimize behavior. Hiding the taskbar button sends the window to the tray when minimized.
+- Startup at sign-in is optional. Put the app in its permanent location before enabling it. If you move the app, disable startup first and enable it again from the new location.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| **Preview changes** is dimmed | Selecting a monitor alone leaves the layout unchanged. Make an edit, snap any disconnected screens to a free edge and choose **Done** in Arrange. |
+| A folder looks empty | Check the screen orientation and file access. JPEG, PNG, HEIC, HEIF, TIFF, BMP and WebP support depends on the operating system and installed codecs. |
+| A slideshow stops after closing the window | Enable **Close to system tray** on Windows or **Keep running in menu bar** on macOS. |
+| The window renders incorrectly | Enable **Use software rendering after restart** in Settings. If the window cannot open, quit WallRelay and run the executable with `--software` as shown below. |
+| Brightness or HDR controls are unavailable | Windows shows HDR status where available. Both features are read-only. **Read external brightness** queries a single independent external monitor on demand. Some monitors, docks and cables prevent a reading. |
+
+<details>
+<summary>Software rendering and local settings</summary>
+
+WallRelay tries GPU rendering first and falls back to software. To force software rendering for one launch from the project directory, use the command for your build.
+
+| Build | Command |
+| --- | --- |
+| Windows x64 | `.\dist\WallRelay.exe --software` |
+| Windows ARM64 | `.\dist\arm64\WallRelay.exe --software` |
+| macOS | `dist/WallRelay.app/Contents/MacOS/WallRelay --software` |
+
+Settings and profiles are stored under the current user account.
+
+| Platform | Settings file | Startup entry |
 | --- | --- | --- |
-| Windows | `%LOCALAPPDATA%\WallRelay\settings.json` | `WallRelay` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
-| macOS | `~/Library/Application Support/WallRelay/settings.json` | `~/Library/LaunchAgents/io.github.prem-tomar.wallrelay.plist` |
+| Windows | `%LOCALAPPDATA%\WallRelay\settings.json` | `WallRelay` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| macOS | `$HOME/Library/Application Support/WallRelay/settings.json` | `$HOME/Library/LaunchAgents/io.github.prem-tomar.wallrelay.plist` |
+
+</details>
 
 ## Testing
 
-Run `python scripts/regression.py` with Python 3 to collect test logs, `summary.txt` and `report.json` in `target/regression`. Use `--unit-only` to skip graphical tests. You can also run `cargo test --locked` and the desktop test directly with `.\scripts\test-windows.ps1` on Windows or `./scripts/test-desktop.sh` on macOS. The desktop app runs independently of Python and the optional CLI. The [local command protocol](docs/desktop-commands.md) describes the Rust interface for client developers.
+Run `cargo test --locked` for Rust tests. For the full regression suite, run `python scripts/regression.py` with Python 3 in a graphical session. Use `python3` if that is the Python 3 command on your system. Add `--unit-only` to skip the graphical checks.
 
-The desktop test requires a graphical session. It generates twelve 8K JPEGs in `target/Horizons`, opens isolated test windows for both renderers, and writes snapshots to `target/ui-test`. The test simulates two landscape displays and one portrait display without applying real wallpapers or modifying login settings. Check wallpaper changes, display reconnection and launch at login separately on hardware.
+The desktop tests generate twelve 8K JPEGs and exercise software and GPU rendering with simulated screens. They leave live wallpapers, display modes and login settings unchanged. The runner writes logs, `summary.txt` and `report.json` to `target/regression/`. Screenshots go to `target/ui-test/`.
+
+To run only the desktop checks, use `.\scripts\test-windows.ps1` on Windows or `./scripts/test-desktop.sh` on macOS. See the [hardware checklist](docs/verification.md#native-hardware-checklist) for tests that require physical displays.
 
 ## Contributing
 
-Pull requests are welcome. Fork WallRelay, make your changes on a branch, and [open a pull request](https://github.com/Prem-Tomar/wall-relay/compare) against `main`. See the [contribution guide](CONTRIBUTING.md) for testing and review tips.
+Choose a task from the [implementation roadmap](https://github.com/Prem-Tomar/wall-relay/issues/29) and follow the [contribution guide](CONTRIBUTING.md). If you are working on the optional Go CLI, start with the [local command protocol](docs/desktop-commands.md) and [the read-only commands exercise](https://github.com/Prem-Tomar/wall-relay/issues/25).
 
 ## License
 
